@@ -66,9 +66,16 @@ class CustomEventsTouchHandler(
 
     private var isRightClickActive = false
 
+    // Whether the current primary-button mouse gesture has become a drag. Only maintained by the
+    // explicit mouse state machine in [handleMouseEvent].
+    private var isMouseDrag = false
+
     override var customActionsListener: CustomActionsListener? = null
 
-    // Whether mouse will drag via long-press-and-drag instead of immediate click-and-drag.
+    // When true (not enabled by any production code path), the mouse movement of a click-and-drag
+    // will NOT start a drag; dragging is then only possible through this view's own long-press
+    // handling. When false (default), holding the primary button for MOUSE_DRAG_START_DELAY_MILLIS
+    // and then moving starts a drag immediately.
     public var enableMouseLongPressForDrag = false
 
     /**
@@ -94,22 +101,69 @@ class CustomEventsTouchHandler(
             return defaultTouchHandler(event)
         }
 
-        // If a right click has been triggered onDown(), then consume all events.
-        if (isRightClickActive) {
-            val action = event.actionMasked
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                isRightClickActive = false
-            }
+        // Mouse events are handled by an explicit state machine ([handleMouseEvent]) instead of the
+        // GestureDetector because a trackpad reports the same SOURCE_MOUSE source as a mouse and the
+        // two cannot be told apart at the event level. The state machine guarantees that a quick
+        // press always delivers exactly one click (ACTION_LAUNCH) on UP, and that a drag is only
+        // started when the primary button has actually been HELD for a while (see
+        // MOUSE_DRAG_START_DELAY_MILLIS). This keeps fast double-clicks (whose tiny move jitter can
+        // exceed the touch slop) from being mistaken for a drag; a misclassified drag swallows the
+        // tap, so a double click only registers one click and the app never launches on the second
+        // click (previously a fast double-click needed a third click to open).
+        if (isMouse) {
+            handleMouseEvent(event)
             return true
         }
 
-        if (shouldStartMouseDrag(event) && !enableMouseLongPressForDrag) {
-            performActions(ACTION_START_DRAG)
-            return true
-        }
-
+        // Touch events keep using the GestureDetector for tap and long-press handling.
         gestureDetector.onTouchEvent(event)
         return true
+    }
+
+    /**
+     * Explicit state machine for mouse / trackpad (both reported as SOURCE_MOUSE) gestures.
+     *
+     * DOWN records the press origin; a MOVE may start a drag only once the primary button has been
+     * held longer than [MOUSE_DRAG_START_DELAY_MILLIS] *and* the pointer moved beyond the touch
+     * slop, so short presses are never interpreted as drags; UP delivers a click (ACTION_LAUNCH)
+     * unless the gesture was a right-click or had already become a drag.
+     */
+    private fun handleMouseEvent(event: MotionEvent) {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                isMouseDrag = false
+                if (TouchUtil.isMouseRightClickDownOrMove(event)) {
+                    isRightClickActive = true
+                    performActions(ACTION_POPUP_MENU)
+                }
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (isRightClickActive) return
+                if (!isMouseDrag && !enableMouseLongPressForDrag && shouldStartMouseDrag(event)) {
+                    isMouseDrag = true
+                    performActions(ACTION_START_DRAG)
+                }
+            }
+
+            MotionEvent.ACTION_UP -> {
+                if (isRightClickActive) {
+                    isRightClickActive = false
+                    return
+                }
+                if (!isMouseDrag) {
+                    performActions(ACTION_LAUNCH)
+                }
+                isMouseDrag = false
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                isRightClickActive = false
+                isMouseDrag = false
+            }
+        }
     }
 
     override fun onDown(event: MotionEvent): Boolean {
@@ -149,8 +203,19 @@ class CustomEventsTouchHandler(
             !isMouseEvent(event) ||
                 event.action != MotionEvent.ACTION_MOVE ||
                 TouchUtil.isMouseRightClickDownOrMove(event) ||
-                isTrackpadMotionEvent(event)
+                isTrackpadMotionEvent(event) ||
+                // A drag requires the PRIMARY (left) button to actually be held down. This keeps a
+                // trackpad tap-to-click (buttonState == 0, no physical button) from ever being
+                // mistaken for a drag because of pointer jitter.
+                !event.isButtonPressed(MotionEvent.BUTTON_PRIMARY)
         ) {
+            return false
+        }
+        // The button must also have been held long enough: the small move jitter of a quick
+        // click (mouse or trackpad physical click) must not start a drag. Otherwise the mistaken
+        // drag would swallow the tap (its UP becomes an ACTION_CANCEL), so a fast double-click
+        // would only register one click and never launch (it used to need a third click).
+        if (event.eventTime - event.downTime < MOUSE_DRAG_START_DELAY_MILLIS) {
             return false
         }
         val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop
@@ -159,5 +224,15 @@ class CustomEventsTouchHandler(
 
     private fun isMouseEvent(event: MotionEvent): Boolean {
         return event.isFromSource(InputDevice.SOURCE_MOUSE)
+    }
+
+    companion object {
+        /**
+         * Minimum time (in ms) the primary mouse button must be held before a mouse movement can
+         * start a drag. Presses shorter than this are always treated as clicks (taps), so a fast
+         * double click produces two clean clicks which lets the workspace double-click handler
+         * launch the app. Holding the button at least this long and then moving starts a drag.
+         */
+        const val MOUSE_DRAG_START_DELAY_MILLIS = 200L
     }
 }
