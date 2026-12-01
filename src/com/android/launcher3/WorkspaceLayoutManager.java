@@ -155,14 +155,11 @@ public interface WorkspaceLayoutManager {
         }
 
         child.setHapticFeedbackEnabled(false);
-        // The OnLongClickListener starts drag and drop, but search_container_workspace is not
-        // draggable. It doesn't implement DraggableView.
-        // Setting the OnLongClickListener on search_container_workspace leads to two issues:
-        //    1. NullPointerException attempting to invoke DraggableView::getViewType.
-        //    2. DuplicateClickableBoundsCheck failure when the bounds of
-        //    search_container_workspace doesn't match its draggable child.
-        // Retain the condition to avoid regression of the two issues above.
-        if (childId != R.id.search_container_workspace) {
+        // The OnLongClickListener starts drag and drop, but only BubbleTextView icons (app
+        // shortcuts) should respond to long-click events. Widgets, folder icons and
+        // search_container_workspace (not draggable) keep long-click disabled to avoid
+        // unintended drag/popup behavior on the Workspace and CellLayout.
+        if (child instanceof BubbleTextView) {
             child.setOnLongClickListener(getWorkspaceChildOnLongClickListener());
         }
         if (child instanceof DropTarget) {

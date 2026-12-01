@@ -85,7 +85,12 @@ class CustomEventsTouchHandler(
             return false
         }
 
-        if (!Flags.enableCursorDrivenWorkflows() || customActionsListener == null) {
+        // Use the custom mouse gestures (click-and-drag to start a drag, right-click menu, ...)
+        // whenever this view has an actions listener, regardless of the cursor-driven workflows
+        // flag, so that dragging a BubbleTextView icon with the mouse keeps working. Touch and
+        // trackpad behaviour still follows the cursor-driven workflows flag.
+        val isMouse = isMouseEvent(event)
+        if ((!Flags.enableCursorDrivenWorkflows() && !isMouse) || customActionsListener == null) {
             return defaultTouchHandler(event)
         }
 
