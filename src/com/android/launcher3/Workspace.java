@@ -42,6 +42,7 @@ import static com.android.launcher3.LauncherState.FLAG_WORKSPACE_INACCESSIBLE;
 import static com.android.launcher3.LauncherState.HINT_STATE;
 import static com.android.launcher3.LauncherState.NORMAL;
 import static com.android.launcher3.LauncherState.SPRING_LOADED;
+import static com.android.launcher3.MotionEventsUtils.isTrackpadMotionEvent;
 import static com.android.launcher3.MotionEventsUtils.isTrackpadMultiFingerSwipe;
 import static com.android.launcher3.anim.AnimatorListeners.forSuccessCallback;
 import static com.android.launcher3.config.FeatureFlags.FOLDABLE_SINGLE_PAGE;
@@ -81,6 +82,7 @@ import android.util.Log;
 import android.util.SparseArray;
 import android.view.DragAndDropPermissions;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
@@ -1253,6 +1255,18 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
     }
 
     /**
+     * Mouse click-and-drag on the Workspace blank area must not scroll the pages (and must not
+     * start an instant icon drag), regardless of the desktop form factor config. Page switching
+     * is instead done with the mouse wheel, and icons are dragged only via long-press on
+     * BubbleTextView. Without this, holding the mouse and shaking left/right makes the pages and
+     * icons jitter (回弹/抖动). Touch/trackpad dragging is unaffected.
+     */
+    @Override
+    protected boolean shouldIgnoreMouseClickAndDrag(MotionEvent ev) {
+        return !isTrackpadMotionEvent(ev) && ev.isFromSource(InputDevice.SOURCE_MOUSE);
+    }
+
+    /**
      * Needed here because launcher has a fullscreen exclusion rect and doesn't pilfer the pointers.
      */
     @SuppressLint("ClickableViewAccessibility")
@@ -1391,42 +1405,21 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
         super.resetTouchState();
     }
 
+    /**
+     * Launcher 横向滑动（拖拽翻页）已禁用：任何输入（鼠标/触摸/触控板）的横向拖动都不会让
+     * Workspace 进入 {@code mIsBeingDragged} 翻页状态，因此不会切换页面、也不会再出现回弹与
+     * 抖动。同时关闭“按下即拖”的实例拖拽（instant icon drag），图标只能通过长按拖动
+     * （BubbleTextView 自身的 OnLongClickListener / CustomEventsTouchHandler）。
+     *
+     * <p>父类的单参（{@link PagedView#determineScrollingStart(MotionEvent)}）为空实现，真正的
+     * 滚动判定在双参版本里；旧代码会在此处用 {@code super.determineScrollingStart(ev, ...)}
+     * 直接调到双参实现。把本覆写整体留空即可同时堵住两条路径。
+     *
+     * <p>页面仍可通过鼠标滚轮或页码指示器（PaginationArrow / 翻页点）切换。
+     */
     @Override
     protected void determineScrollingStart(MotionEvent ev) {
-        if (maybeStartInstantItemDrag(ev)) {
-            return;
-        }
-        if (!isFinishedSwitchingState() || mIsDownOverHorizontalScrollContent) return;
-
-        float deltaX = ev.getX() - getDownMotionX();
-        float absDeltaX = Math.abs(deltaX);
-        float absDeltaY = Math.abs(ev.getY() - getDownMotionY());
-
-        if (Float.compare(absDeltaX, 0f) == 0) return;
-
-        float slope = absDeltaY / absDeltaX;
-        float theta = (float) Math.atan(slope);
-
-        if (absDeltaX > mTouchSlop || absDeltaY > mTouchSlop) {
-            cancelCurrentPageLongPress();
-        }
-
-        if (theta > MAX_SWIPE_ANGLE) {
-            // Above MAX_SWIPE_ANGLE, we don't want to ever start scrolling the workspace
-            return;
-        } else if (theta > START_DAMPING_TOUCH_SLOP_ANGLE) {
-            // Above START_DAMPING_TOUCH_SLOP_ANGLE and below MAX_SWIPE_ANGLE, we want to
-            // increase the touch slop to make it harder to begin scrolling the workspace. This
-            // results in vertically scrolling widgets to more easily. The higher the angle, the
-            // more we increase touch slop.
-            theta -= START_DAMPING_TOUCH_SLOP_ANGLE;
-            float extraRatio = (float)
-                    Math.sqrt((theta / (MAX_SWIPE_ANGLE - START_DAMPING_TOUCH_SLOP_ANGLE)));
-            super.determineScrollingStart(ev, 1 + TOUCH_SLOP_DAMPING_FACTOR * extraRatio);
-        } else {
-            // Below START_DAMPING_TOUCH_SLOP_ANGLE, we don't do anything special
-            super.determineScrollingStart(ev);
-        }
+        // Intentionally empty: horizontal page sliding and instant icon drag are disabled.
     }
 
     protected void onPageBeginTransition() {
