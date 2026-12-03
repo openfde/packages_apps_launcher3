@@ -21,8 +21,13 @@ import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.PointF
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.Rect.intersects
 import android.graphics.RectF
@@ -33,6 +38,7 @@ import android.view.Display.INVALID_DISPLAY
 import android.view.Gravity
 import android.view.View
 import android.widget.Button;
+import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
@@ -114,6 +120,8 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
     private lateinit var iconTouchDelegate: TransformingTouchDelegate
     private lateinit var contentView: DesktopTaskContentView
     private lateinit var backgroundView: View
+    private lateinit var deskEmptyHint: TextView
+    private var hasBoundTasks = false
 
     /**
      * Controls the gradual transition from the default positions to the organized non-overlapping
@@ -149,6 +157,70 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
             }
         }
 
+
+    /** Windows the shell is presenting for this desk page right now. */
+    private var presentedTaskIds: Set<Int> = emptySet()
+
+    /**
+     * Punches a transparent hole where a presented window sits: the launcher window covers the
+     * whole screen (its backdrop is opaque), so the window surface the shell moved there is only
+     * visible if the page clears exactly its rect.
+     */
+    private val clearPaint =
+        Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) }
+    private val locationOnScreen = IntArray(2)
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        if (presentedTaskIds.isEmpty()) {
+            return
+        }
+        getLocationOnScreen(locationOnScreen)
+        presentedTaskIds.forEach { taskId ->
+            val rect = getWindowScreenRect(taskId) ?: return@forEach
+            canvas.drawRect(
+                (rect.left - locationOnScreen[0]).toFloat(),
+                (rect.top - locationOnScreen[1]).toFloat(),
+                (rect.right - locationOnScreen[0]).toFloat(),
+                (rect.bottom - locationOnScreen[1]).toFloat(),
+                clearPaint,
+            )
+        }
+    }
+
+    /**
+     * Screen rect the window [taskId] is drawn at in this desk page: the bounds of its content view,
+     * which is where the page would paint the window's snapshot. The shell presents the live surface
+     * at exactly this rect, so the two line up.
+     */
+    fun getWindowScreenRect(taskId: Int): Rect? {
+        val container = taskContainers.firstOrNull { it.task.key.id == taskId } ?: return null
+        val view = container.taskContentView
+        if (view.width <= 0 || view.height <= 0) {
+            return null
+        }
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        return Rect(
+            location[0],
+            location[1],
+            location[0] + view.width,
+            location[1] + view.height,
+        )
+    }
+
+    /**
+     * Windows the shell presents (their live surface) instead of the page's own snapshot. The page
+     * stops painting those windows so the presented surface is what the card shows.
+     */
+    fun setPresentedWindowTaskIds(taskIds: Set<Int>) {
+        if (presentedTaskIds == taskIds) {
+            return
+        }
+        presentedTaskIds = taskIds
+        positionTaskWindows()
+    }
+
     override val displayId: Int
         get() = desktopTask?.displayId ?: INVALID_DISPLAY
 
@@ -183,16 +255,36 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
         component.inject(this)
     }
 
+    /**
+     * The desk card is frameless: no hover or focus border around the whole desk. The border of
+     * [TaskView] is drawn with the alpha channel forced to opaque, so a transparent border colour
+     * would still show up as a solid black frame.
+     */
+    override val drawsHoverAndFocusBorders: Boolean
+        get() = false
+
     override fun onFinishInflate() {
         super.onFinishInflate()
         contentView =
             findViewById<DesktopTaskContentView>(R.id.desktop_content).apply {
                 cornerRadius = contentViewFullscreenParams.currentCornerRadius
                 backgroundView = findViewById(R.id.background)
-                backgroundView.setBackgroundColor(
-                    resources.getColor(android.R.color.system_neutral2_300, context.theme)
-                )
+                // No plate behind the desk: the windows float directly on the frosted wallpaper of
+                // the overview, like a real desktop instead of a card.
+                backgroundView.setBackgroundColor(Color.TRANSPARENT)
             }
+        deskEmptyHint = findViewById(R.id.desk_empty_hint)
+    }
+
+    /**
+     * Shows the "no windows" hint when the desk is empty. An empty desk still renders its plate so
+     * the user can see the desk and tap it to go there.
+     */
+    fun updateDeskVisuals() {
+        if (groupTask == null || !::deskEmptyHint.isInitialized) {
+            return
+        }
+        deskEmptyHint.visibility = if (taskContainers.isEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun positionTaskWindows(updateLayout: Boolean = false) {
@@ -228,8 +320,7 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
                 }
 
             val currentTaskBounds =
-                TEMP_OVERVIEW_TASK_POSITION.apply {
-                    // When removing a task, interpolate between its old organized bounds and
+                TEMP_OVERVIEW_TASK_POSITION.apply {                    // When removing a task, interpolate between its old organized bounds and
                     // [overviewTaskBounds].
                     val prevOverviewTaskBounds = (oldOverviewTaskPosition as? Rendered)?.bounds
 
@@ -249,7 +340,10 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
                     }
                 }
 
-            remoteTargetHandles?.getRemoteTargetHandle(taskId)?.let { remoteTargetHandle ->
+            // Windows presented by the shell are laid out by the window manager at the card rect:
+            // applying the transition transform on top of that would move them twice.
+            if (taskId !in presentedTaskIds) remoteTargetHandles?.getRemoteTargetHandle(taskId)
+                ?.let { remoteTargetHandle ->
                 val fromRect =
                     TEMP_FROM_RECTF.apply {
                         set(fullScreenTaskBound)
@@ -296,6 +390,11 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
                     renderedInFullscreen || taskId == taskIdReorderToFront -> 1f
                     else -> 0f
                 }
+            if (taskId in presentedTaskIds) {
+                // The shell presents this window's surface at [windowScreenRects] already, so the
+                // snapshot layer must not paint over it.
+                taskContentView.alpha = 0f
+            }
 
             val overviewTaskLeft = overviewTaskBounds.left * widthScale
             val overviewTaskTop = overviewTaskBounds.top * heightScale
@@ -315,7 +414,9 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
                 // The taskContentView and its descendant close button should only be focusable
                 // if the task is actually visible. Note that disabling the view also makes
                 // it not hoverable.
-                taskContentView.isHoverable = renderedInOverview
+                // No hover border on windows: overview already highlights the desk that is on
+                // screen, and the hover outline around every window made the stage look noisy.
+                taskContentView.isHoverable = false
                 taskContentView.isFocusable = renderedInOverview
                 taskContentView.descendantFocusability =
                     if (renderedInOverview) FOCUS_BEFORE_DESCENDANTS else FOCUS_BLOCK_DESCENDANTS
@@ -399,6 +500,15 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
 
         val backgroundViewIndex = contentView.indexOfChild(backgroundView)
         Log.d(TAG, "bella_launcher bind tasks "+tasks.size  + " ,deskId: "+desktopTask.deskId+ " ,displayId: "+desktopTask.displayId)
+        // A pooled view is normally cleaned in onRecycle(), but the same desk view can be rebound
+        // while still on screen (e.g. after a window moved to another desk). Drop the previous
+        // windows so a removed one cannot leave a stale tile behind.
+        if (hasBoundTasks) {
+            taskContainers.forEach { removeAndRecycleThumbnailView(it) }
+        }
+        taskContainers = emptyList()
+        taskRemoveAnimator?.cancel()
+        taskRemoveAnimator = null
         taskContainers =
             tasks.map { task ->
                 val taskContentView = taskContentViewPool.view
@@ -423,7 +533,9 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
                     taskOverlayFactory,
                 )
             }
+        hasBoundTasks = true
         onBind(orientedState, taskOverlayFactory)
+        updateDeskVisuals()
     }
 
     override fun onBind(
@@ -441,6 +553,10 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
         taskContainers.forEach { removeAndRecycleThumbnailView(it) }
         remoteTargetHandles = null
         taskIdReorderToFront = null
+        hasBoundTasks = false
+        if (::deskEmptyHint.isInitialized) {
+            deskEmptyHint.visibility = View.GONE
+        }
     }
 
     @SuppressLint("RtlHardcoded")
@@ -605,6 +721,8 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
             }
 
         updateTaskPositions(taskId)
+        // A desk that just lost its last window shows the empty hint again.
+        updateDeskVisuals()
     }
 
     private fun removeAndRecycleThumbnailView(taskContainer: TaskContainer) {

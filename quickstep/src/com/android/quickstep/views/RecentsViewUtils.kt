@@ -479,14 +479,20 @@ constructor(
                 Log.e(TAG, "A task view for this desk has already been added.")
                 return
             }
+            // In the desk overview a page is a whole desk, so a new desk is the first page and the
+            // "+" affordance lives in the desk strip instead of being a page of its own.
+            val deskOverview = isDeskOverviewMode
             val currentPageChild = getChildAt(currentPage)
 
             val wasEmpty = isEmpty()
             if (wasEmpty) {
-                // Add ClearAllButton and AddDesktopButton if they are not present.
-                addDeskButton?.let {
-                    it.setContentVisibility(toVisible = false, animate = false)
-                    addView(it)
+                // Add ClearAllButton and AddDesktopButton if they are not present. In the desk
+                // overview the "+" lives in the desk strip instead of being a page.
+                if (!deskOverview) {
+                    addDeskButton?.let {
+                        it.setContentVisibility(toVisible = false, animate = false)
+                        addView(it)
+                    }
                 }
                 addView(clearAllButton)
             }
@@ -505,19 +511,26 @@ constructor(
                 pagedViewOrientedState,
                 taskOverlayFactory,
             )
-            desktopTaskView.isInvisible = true
+            desktopTaskView.isInvisible = !deskOverview
 
-            val insertionIndex = 1 + indexOfChild(addDeskButton!!)
+            val insertionIndex =
+                if (deskOverview) 0 else 1 + indexOfChild(addDeskButton!!)
             addView(desktopTaskView, insertionIndex)
             updateTaskSize()
             updateChildTaskOrientations()
             updateScrollSynchronously()
-            animateDesktopTaskViewSpringIn(desktopTaskView, fadeInAddDesktopButton = wasEmpty)
+            if (deskOverview) {
+                resetTaskVisuals(desktopTaskView)
+            } else {
+                animateDesktopTaskViewSpringIn(desktopTaskView, fadeInAddDesktopButton = wasEmpty)
+            }
 
             // Set Current Page based on the stored View.
             currentPageChild?.let { setCurrentPage(indexOfChild(it)) }
             // Reset visuals for the newly created desk.
             resetTaskVisuals(desktopTaskView)
+            // Refresh the strip and, when the desk was requested from it, move to the new desk.
+            onDeskAdded(deskId)
         }
     }
 
@@ -530,9 +543,15 @@ constructor(
         getDesktopTaskViewForDeskId(deskId)?.let {
             recentsView.dismissTaskView(it, /* removeTask= */ true)
         }
+        recentsView.onDeskRemoved(deskId)
     }
 
     override fun onActiveDeskChanged(displayId: Int, newActiveDesk: Int, oldActiveDesk: Int) {
+        if (displayId == this.displayId) {
+            recentsView.syncDeskStrip()
+            // A window move initiated from the desk strip must not close overview.
+            if (recentsView.shouldSuppressDeskAutoClose()) return
+        }
         if (betterDeskDeactivationInRecentsTransition()) return
         if (!isInDesktopFirstMode()) return
         if (displayId != this.displayId) return
@@ -554,6 +573,8 @@ constructor(
         displayId: Int,
         deskId: Int,
     ) {
+        // The window we just moved shows up in its new desk; keep overview open.
+        if (recentsView.shouldSuppressDeskAutoClose()) return
         if (!betterDeskDeactivationInRecentsTransition()) return
         if (!isInDesktopFirstMode()) return
         if (displayId != this.displayId) return

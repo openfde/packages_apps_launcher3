@@ -101,6 +101,7 @@ import android.os.Trace;
 import android.os.UserHandle;
 import android.text.TextUtils;
 import android.util.AttributeSet;
+import android.util.Log;
 import android.util.SparseArray;
 import android.view.Display;
 import android.view.HapticFeedbackConstants;
@@ -229,6 +230,7 @@ import com.android.quickstep.views.OverviewActionsView;
 import com.android.quickstep.views.RecentsView;
 import com.android.quickstep.views.RecentsViewContainer;
 import com.android.quickstep.views.TaskView;
+import com.android.quickstep.views.desk.DeskOverview;
 import com.android.quickstep.window.RecentsWindowManager;
 import com.android.systemui.animation.back.FlingOnBackAnimationCallback;
 import com.android.systemui.shared.recents.model.Task;
@@ -280,6 +282,11 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
     private static final String ACTION_APP_OVERLAY_VISIBLE =
             "com.android.launcher3.action.APP_OVERLAY_VISIBLE";
     private static final String EXTRA_APP_OVERLAY_VISIBLE = "visible";
+
+    /** Sent by PhoneWindowManager for Ctrl+Left/Right while the desk overview is open. */
+    private static final String ACTION_OVERVIEW_STEP_CARD =
+            "com.android.launcher3.action.OVERVIEW_STEP_CARD";
+    private static final String EXTRA_OVERVIEW_STEP_DIRECTION = "direction";
 
     /** Sent by the taskbar plugin to toggle the overview (same as the recents key). */
     private static final String ACTION_SHOW_RECENTS =
@@ -344,6 +351,29 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
             } else if (currentState == APP_OVERVIEW) {
                 getStateManager().goToState(NORMAL, isResumed());
             }
+        }
+    };
+
+    /**
+     * Ctrl+Left/Right while the desk overview is open. The overview is a layer over the desk, so
+     * the focused window is the app behind it and the key never reaches this activity: the window
+     * manager forwards the step as this broadcast instead (see PhoneWindowManager's
+     * ACTION_OVERVIEW_STEP_CARD).
+     */
+    private final BroadcastReceiver mOverviewStepReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (!ACTION_OVERVIEW_STEP_CARD.equals(intent.getAction())) {
+                return;
+            }
+            int direction = intent.getIntExtra(EXTRA_OVERVIEW_STEP_DIRECTION, 0);
+            RecentsView<?, ?> recentsView = getOverviewPanel();
+            if (recentsView == null || !recentsView.isDeskOverviewMode()) {
+                return;
+            }
+            boolean handled = recentsView.switchToAdjacentStripCard(direction);
+            Log.d("DeskStripNav", "broadcast step direction=" + direction
+                    + " handled=" + handled);
         }
     };
 
@@ -709,6 +739,7 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
     @Override
     public void onDestroy() {
         unregisterReceiver(mAppOverlayReceiver);
+        unregisterReceiver(mOverviewStepReceiver);
         if (mAppTransitionManager != null) {
             mAppTransitionManager.onActivityDestroyed();
         }
@@ -867,6 +898,9 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
         appOverlayFilter.addAction(ACTION_SHOW_RECENTS);
         registerReceiver(mAppOverlayReceiver, appOverlayFilter,
                 Context.RECEIVER_NOT_EXPORTED);
+        // The overview step comes from the system process, so this receiver has to be exported.
+        registerReceiver(mOverviewStepReceiver,
+                new IntentFilter(ACTION_OVERVIEW_STEP_CARD), Context.RECEIVER_EXPORTED);
     }
 
     @Override
@@ -1098,7 +1132,41 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (handleDeskStripNavigationKey(event)) {
+            return true;
+        }
         return tryHandleBackKey(event) || super.dispatchKeyEvent(event);
+    }
+
+    /**
+     * Ctrl+Left/Right while the desk overview is open moves to the neighbouring desk strip card,
+     * exactly like clicking that card does.
+     */
+    private boolean handleDeskStripNavigationKey(KeyEvent event) {
+        int keyCode = event.getKeyCode();
+        if (keyCode != KeyEvent.KEYCODE_DPAD_LEFT && keyCode != KeyEvent.KEYCODE_DPAD_RIGHT) {
+            return false;
+        }
+        // Diagnostic: tells whether the key reaches the launcher at all. The shell registers
+        // Ctrl+Left/Right as a desktop mode key gesture, and those are consumed before the app.
+        Log.d("DeskStripNav", "key=" + keyCode + " ctrl=" + event.isCtrlPressed()
+                + " action=" + event.getAction() + " repeat=" + event.getRepeatCount());
+        if (!event.isCtrlPressed() || event.isAltPressed() || event.isMetaPressed()
+                || event.isShiftPressed()) {
+            return false;
+        }
+        RecentsView<?, ?> recentsView = getOverviewPanel();
+        if (recentsView == null || !recentsView.isDeskOverviewMode()) {
+            return false;
+        }
+        if (event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() > 0) {
+            // One press, one card: holding the key must not run through the whole strip.
+            return true;
+        }
+        int direction = keyCode == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1;
+        boolean handled = recentsView.switchToAdjacentStripCard(direction);
+        Log.d("DeskStripNav", "direction=" + direction + " handled=" + handled);
+        return true;
     }
 
     // TODO (b/267248420) Once the recents input consumer has been removed, there is no need to
@@ -1397,6 +1465,12 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
 
     @Override
     public float[] getNormalOverviewScaleAndOffset() {
+        if (DeskOverview.isEnabled()) {
+            // Desk overview shows a single desk centred on screen: full scale, and neighbouring
+            // pages pushed exactly to the screen edges so they can never peek. This is the same
+            // configuration phone gesture navigation already settles on.
+            return new float[] {1, 1};
+        }
         return DisplayController.getNavigationMode(this).hasGestures
                 ? new float[] {1, 1} : new float[] {1.1f, NO_OFFSET};
     }

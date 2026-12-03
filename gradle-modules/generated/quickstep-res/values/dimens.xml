@@ -650,4 +650,26 @@
     -->
     <dimen name="desktop_windowing_freeform_task_rounded_corner_radius">16dp</dimen>
 
+    <!-- Desk switcher strip shown at the top of overview. -->
+    <dimen name="desk_strip_card_width">168dp</dimen>
+    <dimen name="desk_strip_card_height">94dp</dimen>
+    <dimen name="desk_strip_card_gap">14dp</dimen>
+    <dimen name="desk_strip_card_corner">12dp</dimen>
+    <dimen name="desk_strip_padding">12dp</dimen>
+    <dimen name="desk_strip_label_size">12sp</dimen>
+    <dimen name="desk_strip_top_margin">10dp</dimen>
+    <!-- Height of the status bar that overlays the top of the launcher window in desktop mode.
+         The platform does not always report it as a window inset, so overview reserves it itself. -->
+    <dimen name="desk_overview_status_bar_height">30dp</dimen>
+    <!-- Extra breathing room below the status bar: pushes the whole overview composition down. -->
+    <dimen name="desk_overview_extra_top_offset">24dp</dimen>
+    <!-- The desk stage: the area below the strip, which the desk preview fills. -->
+    <dimen name="desk_stage_top_gap">14dp</dimen>
+    <dimen name="desk_stage_side_margin">24dp</dimen>
+    <dimen name="desk_stage_bottom_margin">16dp</dimen>
+    <!-- Gaussian blur radius of the wallpaper behind overview. -->
+    <dimen name="desk_backdrop_blur_radius">60dp</dimen>
+    <!-- Share of the desk stage a fullscreen window covers in overview. -->
+    <item name="desk_fullscreen_task_scale" type="dimen" format="float">0.75</item>
+
 </resources>
