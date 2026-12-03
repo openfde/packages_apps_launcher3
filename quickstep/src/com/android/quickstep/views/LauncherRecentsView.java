@@ -27,6 +27,8 @@ import android.annotation.TargetApi;
 import android.content.Context;
 import android.os.Build;
 import android.util.AttributeSet;
+import android.util.Log;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewGroup;
 
@@ -59,6 +61,8 @@ import kotlin.Unit;
 @TargetApi(Build.VERSION_CODES.O)
 public class LauncherRecentsView extends RecentsView<QuickstepLauncher, LauncherState>
         implements StateListener<LauncherState> {
+
+    private static final String TAG = "LauncherRecentsView";
 
     public LauncherRecentsView(Context context) {
         this(context, null);
@@ -187,6 +191,54 @@ public class LauncherRecentsView extends RecentsView<QuickstepLauncher, Launcher
         if (finalState.isRecentsViewVisible && finalState != OVERVIEW_MODAL_TASK) {
             setTaskBorderEnabled(true);
         }
+        applyDeskSelectedInOverview(finalState);
+    }
+
+    /**
+     * Leaving overview by going home honours the desk the user was looking at: overview shows one
+     * desk at a time, but paging between desks does not activate them in the shell. Without this,
+     * pressing Home would always reveal the desk that was active before overview was opened.
+     *
+     * Launches are handled by the shell itself (the desk of the launched window is activated by
+     * the transition), which is why this only runs for the home state.
+     */
+    private void applyDeskSelectedInOverview(LauncherState finalState) {
+        final int fullscreenTaskId = getFullscreenSelectedInStrip();
+        clearFullscreenSelectedInStrip();
+        if (finalState == LauncherState.NORMAL && isDeskOverviewMode()
+                && fullscreenTaskId != INVALID_TASK_ID) {
+            // The user picked a fullscreen window in the strip: leave overview into it, where it
+            // goes back to its normal fullscreen state.
+            TaskView taskView = getTaskViewByTaskId(fullscreenTaskId);
+            if (taskView != null) {
+                setLastExitedFullscreenTaskId(fullscreenTaskId);
+                Log.d("DESKTRACE", "退出概览进入全屏窗口 任务=" + fullscreenTaskId
+                        + " 页=" + indexOfChild(taskView) + " 当前页=" + getCurrentPage());
+                Log.d(TAG, "applyDeskSelectedInOverview - launching fullscreen task "
+                        + fullscreenTaskId);
+                taskView.launchWithAnimation();
+                return;
+            }
+        }
+        final int deskId = getDeskSelectedInStrip();
+        clearDeskSelectedInStrip();
+        if (finalState != LauncherState.NORMAL || !isDeskOverviewMode()
+                || deskId == DesktopVisibilityController.INACTIVE_DESK_ID) {
+            return;
+        }
+        final int activeDeskId = DesktopVisibilityController.INSTANCE.get(mContainer)
+                .getActiveDeskId(mContainer.getDisplayId());
+        if (activeDeskId == deskId || activeDeskId == DesktopVisibilityController.INACTIVE_DESK_ID) {
+            // Nothing to do, or the shell is not presenting a desk at all; activating one would
+            // pull windows to the front for no reason.
+            return;
+        }
+        setLastExitedDeskId(deskId);
+        Log.d("DESKTRACE", "退出概览进入桌面 桌面=" + deskId + " 当前活动桌面=" + activeDeskId
+                + " 当前页=" + getCurrentPage());
+        Log.d(TAG, "applyDeskSelectedInOverview - activating desk " + deskId);
+        SystemUiProxy.INSTANCE.get(mContainer)
+                .activateDesk(deskId, null, null, DesktopModeTransitionSource.RECENTS);
     }
 
     @Override
@@ -196,7 +248,8 @@ public class LauncherRecentsView extends RecentsView<QuickstepLauncher, Launcher
             LauncherState state = getStateManager().getState();
             boolean hasClearAllButton = (state.getVisibleElements(mContainer.getLauncherUiState())
                             & CLEAR_ALL_BUTTON) != 0;
-            setDisallowScrollToClearAll(!hasClearAllButton);
+            // The desk overview has no clear all page: desks are closed from the desk strip.
+            setDisallowScrollToClearAll(!hasClearAllButton || isDeskOverviewMode());
         }
     }
 

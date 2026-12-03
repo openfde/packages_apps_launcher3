@@ -15,6 +15,13 @@
 -->
 <merge xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Frosted, full screen backdrop shared by the desk strip and the desk stage below it.
+         Declared first so it stays behind everything else of overview. -->
+    <com.android.quickstep.views.desk.DeskBackdropView
+        android:id="@+id/desk_backdrop"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
     <com.android.quickstep.views.LauncherRecentsView
         android:id="@+id/overview_panel"
@@ -28,6 +35,15 @@
     <include
         android:id="@+id/overview_actions_view"
         layout="@layout/overview_actions_container" />
+
+    <!-- Desk switcher. Overview renders a single desk at a time, this strip is how desks are
+         browsed, created, closed and how windows are dragged between them. -->
+    <com.android.quickstep.views.desk.DeskStripView
+        android:id="@+id/desk_strip"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:visibility="gone" />
 
     <include
         android:id="@+id/empty_recents_message_view"

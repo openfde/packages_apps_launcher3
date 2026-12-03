@@ -54,6 +54,7 @@ import com.android.quickstep.FallbackWindowInterface;
 import com.android.quickstep.FullscreenDrawParams;
 import com.android.quickstep.TaskAnimationManager;
 import com.android.quickstep.util.SurfaceTransaction.SurfaceProperties;
+import com.android.quickstep.views.desk.DeskOverview;
 import com.android.systemui.shared.recents.model.ThumbnailData;
 import com.android.systemui.shared.recents.utilities.PreviewPositionHelper;
 import com.android.wm.shell.shared.split.SplitBounds;
@@ -144,7 +145,10 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
                 : new FullscreenDrawParams(context);
         mOrientationStateId = mOrientationState.getStateId();
         Resources resources = context.getResources();
-        mIsRecentsRtl = mOrientationState.getOrientationHandler().getRecentsRtlSetting(resources);
+        // The desk overview keeps the carousel LTR even on a landscape display (see
+        // RecentsView#shouldUseRtlLayout), so the simulators have to agree with it.
+        mIsRecentsRtl = !DeskOverview.isEnabled()
+                && mOrientationState.getOrientationHandler().getRecentsRtlSetting(resources);
         carouselScale.value = 1f;
     }
 
@@ -155,7 +159,10 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
         mDp = dp;
         mLayoutValid = false;
         mOrientationState.setDeviceProfile(dp);
-        mIsGridTask = dp.getDeviceProperties().isLargeScreen() && !mIsDesktopTask;
+        // The simulator has to use the same size the task view is laid out with. In the desk
+        // overview the grid layout is disabled, so a non focused task is not a grid task there.
+        mIsGridTask = DeskOverview.shouldUseGridOverview(
+                dp.getDeviceProperties().isLargeScreen()) && !mIsDesktopTask;
         calculateTaskSize();
     }
 

@@ -121,6 +121,16 @@ constructor(
         get() = tasksChangedListenable
 
     /**
+     * Drops the cached task list so the next [getTasks] asks the shell again.
+     *
+     * Moving a window between desks reparents it, which does not necessarily bump the shell's
+     * task-list change id, so the cached list would otherwise keep the window on its old desk.
+     */
+    fun invalidateTaskList() {
+        taskList.onRecentTasksChanged()
+    }
+
+    /**
      * Fetches the list of recent tasks. Tasks are ordered by recency, with the latest active tasks
      * at the end of the list. Filters out desktop tasks that contain no non-minimized tasks.
      *
