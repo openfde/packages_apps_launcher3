@@ -138,7 +138,7 @@ import android.view.Gravity;
 import android.view.WindowManager;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-
+import android.text.Layout;
 
 
 /**
@@ -1357,9 +1357,23 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
      * length.
      */
     public RectF getSelectionHighlightBounds() {
+        if (mLayoutHorizontal) {
+            return new RectF(0, 0, getWidth(), getHeight());
+        }
         Rect iconBounds = new Rect();
         getIconBounds(iconBounds);
-        return new RectF(iconBounds);
+        RectF bounds = new RectF(iconBounds);
+        Layout layout = getLayout();
+        if (layout == null || layout.getWidth() <= 0) {
+            return bounds;
+        }
+        // The label is centered below the icon.
+        float centerX = getWidth() / 2f;
+        float halfLabelWidth = layout.getWidth() / 2f;
+        bounds.left = Math.min(bounds.left, centerX - halfLabelWidth)+6;
+        bounds.right = Math.max(bounds.right, centerX + halfLabelWidth)-6;
+        bounds.bottom = iconBounds.bottom + getCompoundDrawablePadding() + layout.getHeight();
+        return bounds;
     }
 
     /**

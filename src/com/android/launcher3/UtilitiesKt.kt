@@ -257,8 +257,8 @@ object UtilitiesKt {
         val radiusY = minOf(HIGHLIGHT_CORNER_RADIUS, backgroundRect.height() / 2f)
         canvas.drawRoundRect(
             backgroundRect,
-            radiusX,
-            radiusY,
+            HIGHLIGHT_CORNER_RADIUS,
+            HIGHLIGHT_CORNER_RADIUS,
             backgroundPaint,
         )
 
