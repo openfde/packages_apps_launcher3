@@ -30,6 +30,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Message
+import android.os.Parcel
 import android.os.RemoteException
 import android.os.Trace
 import android.os.Trace.traceBegin
@@ -1153,6 +1154,234 @@ constructor(
 
     fun moveTaskToDesk(taskId: Int,deskId: Int) {
         desktopMode?.moveTaskToDesk(taskId,deskId)
+    }
+
+    /**
+     * Moves a task to another desk **without** activating that desk and without bringing the task
+     * to the front.
+     *
+     * Overview uses this when a window is dropped on a desk thumbnail: the window changes desk but
+     * overview stays in front, instead of the shell activating the target desk and pulling the
+     * desktop over the overview.
+     *
+     * The prebuilt IDesktopMode stubs this build links against may predate the method, so it is
+     * called with the transaction code the AIDL compiler assigns to it. New AIDL methods are
+     * appended, so until the stubs are re-synced from the ROM the code is one past the highest
+     * existing one; afterwards it is read from the generated `TRANSACTION_` constant.
+     *
+     * The AIDL method is synchronous and returns whether the shell accepted the move.
+     */
+    fun moveTaskToDeskWithoutActivation(taskId: Int, deskId: Int): Boolean {
+        val mode = desktopMode ?: return false
+        val code = moveTaskToDeskWithoutActivationCode
+        if (code < 0) {
+            Log.w(TAG, "moveTaskToDeskWithoutActivation: transaction code unavailable")
+            return false
+        }
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(IDesktopMode.DESCRIPTOR)
+            data.writeInt(taskId)
+            data.writeInt(deskId)
+            if (!mode.asBinder().transact(code, data, reply, 0)) {
+                Log.w(TAG, "moveTaskToDeskWithoutActivation: transaction rejected")
+                return false
+            }
+            reply.readException()
+            return reply.readInt() != 0
+        } catch (e: RemoteException) {
+            Log.w(TAG, "moveTaskToDeskWithoutActivation failed", e)
+            return false
+        } catch (e: Throwable) {
+            Log.w(TAG, "moveTaskToDeskWithoutActivation failed", e)
+            return false
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    private val moveTaskToDeskWithoutActivationCode: Int by lazy {
+        deskModeTransactionCode("moveTaskToDeskWithoutActivation", ordinal = 18)
+    }
+
+    /**
+     * Asks the shell to present the fullscreen task [taskId] as a window at [bounds] (display
+     * coordinates) while overview is on screen, and [restoreTaskFromOverview] to put it back to
+     * fullscreen. The window belongs to the app, so only the shell can move it.
+     */
+    fun showTaskInOverview(taskId: Int, bounds: Rect): Boolean {
+        val mode = desktopMode ?: return false
+        val code = showTaskInOverviewCode
+        if (code < 0) {
+            Log.w(TAG, "showTaskInOverview: transaction code unavailable")
+            return false
+        }
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(IDesktopMode.DESCRIPTOR)
+            data.writeInt(taskId)
+            // AIDL reads `in Rect` arguments with readTypedObject(), so the parcel has to carry the
+            // typed-object framing (a presence flag plus the Rect), not a bare writeToParcel().
+            data.writeTypedObject(bounds, 0)
+            if (!mode.asBinder().transact(code, data, reply, 0)) {
+                Log.w(TAG, "showTaskInOverview: transaction rejected")
+                return false
+            }
+            reply.readException()
+            val presented = reply.readInt() != 0
+            Log.d(TAG, "showTaskInOverview taskId=$taskId bounds=$bounds presented=$presented")
+            return presented
+        } catch (t: Throwable) {
+            Log.w(TAG, "showTaskInOverview failed", t)
+            return false
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    /** Puts the fullscreen task [taskId] back to normal after [showTaskInOverview]. */
+    fun restoreTaskFromOverview(taskId: Int) {
+        val mode = desktopMode ?: return
+        val code = restoreTaskFromOverviewCode
+        if (code < 0) {
+            Log.w(TAG, "restoreTaskFromOverview: transaction code unavailable")
+            return
+        }
+        val data = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(IDesktopMode.DESCRIPTOR)
+            data.writeInt(taskId)
+            mode.asBinder().transact(code, data, null, IBinder.FLAG_ONEWAY)
+            Log.d(TAG, "restoreTaskFromOverview taskId=$taskId")
+        } catch (t: Throwable) {
+            Log.w(TAG, "restoreTaskFromOverview failed", t)
+        } finally {
+            data.recycle()
+        }
+    }
+
+    private val showTaskInOverviewCode: Int by lazy {
+        deskModeTransactionCode("showTaskInOverview", ordinal = 19)
+    }
+
+    private val restoreTaskFromOverviewCode: Int by lazy {
+        deskModeTransactionCode("restoreTaskFromOverview", ordinal = 20)
+    }
+
+    /** 最近移动到前台的窗口 task id；未知返回 -1。由 shell 维护。 */
+    val frontTaskId: Int
+        get() = deskModeIntGetter(frontTaskIdCode, "getFrontTaskId")
+
+    /** 最近移动到前台的 desk id；前台不是 desk 窗口时返回 -1。 */
+    val frontDeskId: Int
+        get() = deskModeIntGetter(frontDeskIdCode, "getFrontDeskId")
+
+    private fun deskModeIntGetter(code: Int, name: String): Int {
+        val mode = desktopMode ?: return -1
+        if (code < 0) {
+            Log.w(TAG, name + ": transaction code unavailable")
+            return -1
+        }
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(IDesktopMode.DESCRIPTOR)
+            if (!mode.asBinder().transact(code, data, reply, 0)) {
+                Log.w(TAG, name + ": transaction rejected")
+                -1
+            } else {
+                reply.readException()
+                reply.readInt()
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, name + " failed", e)
+            -1
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    // 这两个方法是新加的，launcher 链接的 stub 里还没有对应常量，所以按 AIDL 声明序号推算
+    // （code = FIRST_CALL_TRANSACTION + 序号）。序号已在 IDesktopMode.aidl 里核对：
+    // 21 = getFrontTaskId, 22 = getFrontDeskId。
+    private val frontTaskIdCode: Int by lazy {
+        deskModeTransactionCode("getFrontTaskId", ordinal = 21)
+    }
+
+    private val frontDeskIdCode: Int by lazy {
+        deskModeTransactionCode("getFrontDeskId", ordinal = 22)
+    }
+
+    /**
+     * 只在 stub 里真的存在 `TRANSACTION_&lt;method&gt;` 时才返回编号，否则返回 -1。
+     *
+     * 新方法不能"猜"编号：猜错会打到别的接口方法上（例如 activateDesk、startLaunchIntentTransition），
+     * 对方按 PendingIntent 解析我们发的空 parcel 会直接 NPE 崩掉 SystemUI。
+     */
+    private fun deskModeNamedCode(methodName: String): Int {
+        return try {
+            val stub = Class.forName("com.android.wm.shell.desktopmode.api.IDesktopMode\$Stub")
+            val field = stub.declaredFields.firstOrNull { it.name == "TRANSACTION_" + methodName }
+            if (field == null) {
+                Log.d(TAG, methodName + ": not present in this build")
+                -1
+            } else {
+                field.isAccessible = true
+                field.getInt(null)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "cannot resolve transaction code for " + methodName, t)
+            -1
+        }
+    }
+
+    /**
+     * Resolves the transaction code of an [IDesktopMode] method this build may not know yet.
+     *
+     * The prebuilt stubs this build links against can predate a method. New AIDL methods are
+     * appended in declaration order, so until the stubs are re-synced from the ROM the code is
+     * [appendIndex] past the highest constant present in the stub. Afterwards it is read from the
+     * generated `TRANSACTION_` constant.
+     */
+    private fun deskModeTransactionCode(methodName: String, ordinal: Int): Int {
+        return try {
+            val stub = Class.forName("com.android.wm.shell.desktopmode.api.IDesktopMode\$Stub")
+            val fields = stub.declaredFields
+            val named = fields.firstOrNull { it.name == "TRANSACTION_$methodName" }
+            if (named != null) {
+                named.isAccessible = true
+                named.getInt(null)
+            } else {
+                var max = 0
+                for (field in fields) {
+                    if (!field.name.startsWith("TRANSACTION_")) continue
+                    if (field.type != Int::class.javaPrimitiveType) continue
+                    try {
+                        field.isAccessible = true
+                    } catch (_: Throwable) {
+                        // Fall through: getInt below reports if the field is really inaccessible.
+                    }
+                    try {
+                        max = maxOf(max, field.getInt(null))
+                    } catch (_: Throwable) {
+                        // Keep going; one unreadable constant must not disable the call.
+                    }
+                }
+                // stub 里没有该常量时，按接口声明序号推算：AIDL 的 TRANSACTION_<m> 就是
+                // FIRST_CALL_TRANSACTION(1) + 序号。绝不使用"常量最大值 + 偏移"，
+                // 那个值会随着 stub 里已有方法数量变化而错位。
+                if (max == 0) IBinder.FIRST_CALL_TRANSACTION + ordinal
+                else IBinder.FIRST_CALL_TRANSACTION + ordinal
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "cannot resolve transaction code for $methodName", t)
+            -1
+        }
     }
 
     /**

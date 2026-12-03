@@ -30,6 +30,7 @@
         android:id="@+id/icon"
         layout="@layout/icon_app_chip_view" />
 
+    <!-- Closed from the desk strip instead, see DeskCardView. -->
     <Button
         android:id="@+id/close_button"
         android:layout_width="wrap_content"
@@ -38,7 +39,7 @@
         android:clipToOutline="true"
         android:background="@null"
         android:text="@string/taskbar_edu_close"
-        />
+        android:visibility="gone" />
 
     <com.android.quickstep.views.DesktopTaskContentView
         android:id="@+id/desktop_content"
@@ -49,6 +50,21 @@
             android:id="@+id/background"
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
+
+        <TextView
+            android:id="@+id/desk_empty_hint"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:importantForAccessibility="no"
+            android:shadowColor="#66000000"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="4"
+            android:text="@string/desk_empty_hint"
+            android:textColor="#CCFFFFFF"
+            android:textSize="15sp"
+            android:visibility="gone" />
 
     </com.android.quickstep.views.DesktopTaskContentView>
 

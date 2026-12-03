@@ -39,6 +39,7 @@ import com.android.launcher3.views.ScrimColors;
 import com.android.quickstep.fallback.RecentsStateUtilsKt;
 import com.android.quickstep.util.LayoutUtils;
 import com.android.quickstep.views.RecentsView;
+import com.android.quickstep.views.desk.DeskOverview;
 
 /**
  * Definition for overview state
@@ -174,7 +175,10 @@ public class OverviewState extends LauncherState {
 
     @Override
     public boolean displayOverviewTasksAsGrid(DeviceProfile deviceProfile) {
-        return deviceProfile.getDeviceProperties().isLargeScreen();
+        // The desk overview shows one desk at a time, never the two row grid. The gesture animation
+        // and the settled layout both read this, so they stay consistent.
+        return DeskOverview.shouldUseGridOverview(
+                deviceProfile.getDeviceProperties().isLargeScreen());
     }
 
     @Override
