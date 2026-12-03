@@ -18,6 +18,9 @@ package com.android.launcher3
 
 import android.graphics.Rect
 import android.view.View
+import com.android.launcher3.LauncherSettings.Favorites.CONTAINER_DESKTOP
+import com.android.launcher3.LauncherSettings.Favorites.CONTAINER_HOTSEAT
+import com.android.launcher3.LauncherSettings.Favorites.CONTAINER_HOTSEAT_PREDICTION
 import com.android.launcher3.WorkspaceSelectionManager.ItemSelectionType
 import com.android.launcher3.apppairs.AppPairIcon
 import com.android.launcher3.dagger.ActivityContextSingleton
@@ -31,13 +34,15 @@ import javax.inject.Inject
 /**
  * Manages setting the selection state of items within the Workspace.
  *
- * Responsible for:
- * - Handling different selection gestures:
- *     - Single selection (select one item, deselecting others).
- *     - Toggle selection (adding/removing individual items from the selection).
- *     - Range selection (selecting a group of items between an anchor and a new item).
- *     - Box selection (selecting all items within a drawn rectangle).
- * - Applying the selected state to the views.
+ * This is the single source of truth for the current item selection on the home screen. It is
+ * shared by every selection workflow so that they never fight over the selection state:
+ * - Single selection (select one item, deselecting others).
+ * - Toggle selection via Ctrl+click (adding/removing individual items from the selection).
+ * - Range selection via Shift+click (selecting a group of items between an anchor and a new item).
+ * - Box selection (selecting all items within a drawn rectangle, e.g. mouse drag).
+ *
+ * It also exposes the currently selected views to features that operate on the whole selection,
+ * such as dragging a whole group of icons to a new position, or deleting every selected item.
  */
 sealed interface WorkspaceSelectionManager {
 
@@ -74,6 +79,12 @@ sealed interface WorkspaceSelectionManager {
 
     /** Handles the end of a box selection drag. */
     fun endBoxSelection()
+
+    /** Clears the current selection, deselecting every selected item. */
+    fun clearSelection() {}
+
+    /** Returns the views that are currently selected on the home screen. */
+    fun getSelectedViews(): Set<View> = emptySet()
 }
 
 @ActivityContextSingleton
@@ -114,6 +125,9 @@ class WorkspaceSelectionManagerImpl @Inject constructor(val activityContext: Act
      */
     private var anchorView: View? = null
 
+    /** The views that are currently selected on the home screen. */
+    private val selectedViews = LinkedHashSet<View>()
+
     private data class BoxSelectionState(
         val preservedSelection: Set<View>,
         val isAppending: Boolean,
@@ -126,7 +140,7 @@ class WorkspaceSelectionManagerImpl @Inject constructor(val activityContext: Act
 
         val preserved =
             if (isAppending) {
-                getSelectableViews().filter { it.isSelected }.toSet()
+                selectedViews.toSet()
             } else {
                 emptySet()
             }
@@ -135,16 +149,9 @@ class WorkspaceSelectionManagerImpl @Inject constructor(val activityContext: Act
 
     override fun updateItemSelection(view: View, itemSelectionType: ItemSelectionType) {
         when (itemSelectionType) {
-            ItemSelectionType.SELECT_SINGLE -> {
-                performSelection(listOf(view), SelectionAction.NEW_SELECTION)
-            }
-            ItemSelectionType.TOGGLE_SINGLE -> {
-                performSelection(listOf(view), SelectionAction.TOGGLE_SELECTION)
-            }
-            ItemSelectionType.RANGE -> {
-                // TODO: Calculate the list of views to select between [view] and [anchorView].
-                performSelection(emptyList(), SelectionAction.APPEND_SELECTION)
-            }
+            ItemSelectionType.SELECT_SINGLE -> selectSingle(view)
+            ItemSelectionType.TOGGLE_SINGLE -> toggleSelected(view)
+            ItemSelectionType.RANGE -> selectRange(view)
         }
         anchorView = view
     }
@@ -154,16 +161,71 @@ class WorkspaceSelectionManagerImpl @Inject constructor(val activityContext: Act
         if (currentState !is BoxSelectionState) return
 
         val itemsInBox = findIntersectingViews(boxBounds)
+        val newSelection: Set<View> =
+            if (currentState.isAppending) {
+                itemsInBox + currentState.preservedSelection
+            } else {
+                itemsInBox
+            }
 
-        if (currentState.isAppending) {
-            handleAppendSelection(itemsInBox, currentState.preservedSelection)
-        } else {
-            handleNewSelection(itemsInBox)
+        // Apply the selection to every selectable view so that views which are no longer inside
+        // the box (or were never part of an appended selection) get deselected as well.
+        for (view in getSelectableViews()) {
+            setViewSelected(view, view in newSelection && isViewSelectable(view))
         }
+        selectedViews.clear()
+        selectedViews.addAll(newSelection.filter { isViewSelectable(it) })
     }
 
     override fun endBoxSelection() {
         boxSelectionState = null
+    }
+
+    override fun clearSelection() {
+        boxSelectionState = null
+        for (view in selectedViews) {
+            setViewSelected(view, false)
+        }
+        selectedViews.clear()
+        anchorView = null
+    }
+
+    override fun getSelectedViews(): Set<View> = selectedViews.toSet()
+
+    /** Selects only the given view, deselecting every other selectable view. */
+    private fun selectSingle(view: View) {
+        performSelection(listOf(view), SelectionAction.NEW_SELECTION)
+    }
+
+    /** Toggles the given view in or out of the current selection. */
+    private fun toggleSelected(view: View) {
+        if (!isViewSelectable(view)) return
+        toggleViewSelected(view)
+        moveFocusTo(view)
+    }
+
+    /** Selects every item between [anchorView] and the target view, in row-major order. */
+    private fun selectRange(target: View) {
+        val anchor = anchorView
+        if (anchor == null || !anchor.isAttachedToWindow()) {
+            // Without a valid anchor a Shift click behaves like a plain selection.
+            selectSingle(target)
+            return
+        }
+
+        val anchorPos = getItemPosition(anchor)
+        val targetPos = getItemPosition(target)
+        val minPos = minOf(anchorPos, targetPos)
+        val maxPos = maxOf(anchorPos, targetPos)
+
+        for (view in getSelectableViews()) {
+            val pos = getItemPosition(view)
+            val inRange = view == anchor || view == target || (pos >= minPos && pos <= maxPos)
+            setViewSelected(view, inRange)
+        }
+        selectedViews.clear()
+        selectedViews.addAll(getSelectableViews().filter { it.isSelected })
+        moveFocusTo(target)
     }
 
     private fun findIntersectingViews(boxBounds: Rect): Set<View> {
@@ -183,24 +245,6 @@ class WorkspaceSelectionManagerImpl @Inject constructor(val activityContext: Act
             .toSet()
     }
 
-    private fun handleNewSelection(itemsInBox: Set<View>) {
-        performSelection(itemsInBox.toList(), SelectionAction.NEW_SELECTION)
-    }
-
-    private fun handleAppendSelection(itemsInBox: Set<View>, preservedSelection: Set<View>) {
-        val allSelectableViews = getSelectableViews()
-        for (view in allSelectableViews) {
-            val isInBox = itemsInBox.contains(view)
-            val wasPreserved = preservedSelection.contains(view)
-
-            if (isInBox || wasPreserved) {
-                setViewSelected(view, true)
-            } else {
-                setViewSelected(view, false)
-            }
-        }
-    }
-
     private enum class SelectionAction {
         // Creates a new selection, deselecting any previously selected items.
         NEW_SELECTION,
@@ -218,24 +262,29 @@ class WorkspaceSelectionManagerImpl @Inject constructor(val activityContext: Act
      * @param action The selection action to perform.
      */
     private fun performSelection(targetViews: List<View>, action: SelectionAction) {
+        // Filter out items which cannot be selected (e.g. widgets while a box selection is active).
+        val targets = targetViews.filter { isViewSelectable(it) }
         when (action) {
             SelectionAction.NEW_SELECTION -> {
                 // Reset all selectable views to no longer be selected.
                 for (view in getSelectableViews()) {
                     setViewSelected(view, false)
                 }
+                selectedViews.clear()
                 // Set only the targetViews as selected for the new selection.
-                for (view in targetViews) {
+                for (view in targets) {
                     setViewSelected(view, true)
+                    selectedViews.add(view)
                 }
             }
             SelectionAction.APPEND_SELECTION -> {
-                for (view in targetViews) {
+                for (view in targets) {
                     setViewSelected(view, true)
+                    selectedViews.add(view)
                 }
             }
             SelectionAction.TOGGLE_SELECTION -> {
-                for (view in targetViews) {
+                for (view in targets) {
                     toggleViewSelected(view)
                 }
             }
@@ -244,8 +293,13 @@ class WorkspaceSelectionManagerImpl @Inject constructor(val activityContext: Act
 
     private fun toggleViewSelected(view: View) {
         if (isViewSelectable(view)) {
-            view.isSelected = !view.isSelected
-            view.invalidate()
+            if (view.isSelected) {
+                setViewSelected(view, false)
+                selectedViews.remove(view)
+            } else {
+                setViewSelected(view, true)
+                selectedViews.add(view)
+            }
         }
     }
 
@@ -258,5 +312,34 @@ class WorkspaceSelectionManagerImpl @Inject constructor(val activityContext: Act
 
     private fun isViewSelectable(view: View): Boolean {
         return (view is BubbleTextView || view is FolderIcon || view is AppPairIcon)
+    }
+
+    /**
+     * Moves keyboard focus to the given view so that the selection highlight and the Tab-key focus
+     * highlight stay in sync.
+     */
+    private fun moveFocusTo(view: View) {
+        if (!view.isFocused()) {
+            view.requestFocus()
+        }
+    }
+
+    /**
+     * Returns a comparable position (page, row, column) of a home screen item, used to compute
+     * the range of a Shift selection in a row-major order, similar to a Windows desktop.
+     */
+    private fun getItemPosition(view: View): Long {
+        val tag = view.tag
+        if (tag is ItemInfo &&
+            (tag.container == CONTAINER_DESKTOP ||
+                tag.container == CONTAINER_HOTSEAT ||
+                tag.container == CONTAINER_HOTSEAT_PREDICTION)
+        ) {
+            val page = maxOf(0, tag.screenId)
+            val row = maxOf(0, tag.cellY)
+            val col = maxOf(0, tag.cellX)
+            return page * 1_000_000_000L + row * 1_000_000L + col
+        }
+        return 0
     }
 }

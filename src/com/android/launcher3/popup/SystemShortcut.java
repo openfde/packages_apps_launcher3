@@ -3,6 +3,9 @@ package com.android.launcher3.popup;
 import static com.android.launcher3.AbstractFloatingView.TYPE_FOLDER;
 import static com.android.launcher3.LauncherSettings.Favorites.CONTAINER_ALL_APPS;
 import static com.android.launcher3.LauncherSettings.Favorites.CONTAINER_ALL_APPS_PREDICTION;
+import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_DIRECTORY;
+import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_DOCUMENT;
+import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_LINUX_APP;
 import static com.android.launcher3.logging.StatsLogManager.LauncherEvent.LAUNCHER_DISMISS_PREDICTION_UNDO;
 import static com.android.launcher3.logging.StatsLogManager.LauncherEvent.LAUNCHER_PRIVATE_SPACE_INSTALL_SYSTEM_SHORTCUT_TAP;
 import static com.android.launcher3.logging.StatsLogManager.LauncherEvent.LAUNCHER_PRIVATE_SPACE_UNINSTALL_SYSTEM_SHORTCUT_TAP;
@@ -71,7 +74,9 @@ import android.view.WindowManager;
 import android.view.Display;
 import android.view.WindowManager;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * Represents a system shortcut for a given app. The shortcut should have a label and icon, and an
@@ -376,69 +381,180 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
         public void onClick(View view) {
             dismissTaskMenuView();
             Launcher launcher = Launcher.getLauncher(view.getContext());
-            AlertDialog alertDialog = new AlertDialog.Builder(view.getContext(),R.style.RoundedAlertDialog)
-            .setTitle(R.string.desktop_tips)
-            .setMessage(R.string.desktop_delete_tips)
-            .setNegativeButton(R.string.desktop_cancel, null)
-            .setPositiveButton(R.string.desktop_delete, new DialogInterface.OnClickListener() {
-                public void onClick(DialogInterface dialogInterface, int i) {
-                    dialogInterface.dismiss();
-                    if(mItemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DIRECTORY || mItemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DOCUMENT  ||mItemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_LINUX_APP){
-                        launcher.gotoDocApp(FileUtils.DELETE_FILE,FileUtils.PATH_ID_DESKTOP+""+mItemInfo.title);
-                    }else {
-                        String packageName = null;
-                        if(mItemInfo.getTargetComponent() != null && mItemInfo.getTargetComponent().getPackageName() !=null){
-                            packageName = mItemInfo.getTargetComponent().getPackageName();    
-                        }else{
-                            packageName = FileUtils.getPackageNameByAppName(view.getContext(),mItemInfo.title.toString());
-                        }
-                        String fileName = mItemInfo.title.toString();
-                        if(packageName != null ){
-                            fileName = packageName+"_fde.desktop";
-                        }
-                        if(FileUtils.isOpenAppFusion()){
-                            launcher.gotoDocApp(FileUtils.DELETE_FILE,FileUtils.PATH_ID_DESKTOP+fileName);
-                        }else{
-                            launcher.gotoDocApp(FileUtils.DELETE_FILE,FileUtils.PATH_ID_TEMP+fileName);
-                        }
-                    }
-                    
-                    dismissTaskMenuView();
-                    launcher.removeItem(mOriginalView, mItemInfo,true);
-                    launcher.bindForceWorkspace();
-                }
-            }).create();
-            alertDialog.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
-
-            Window window = alertDialog.getWindow();
-            WindowManager m = launcher.getWindowManager();
-            float scale = FileUtils.getDpiScale(launcher);
-            int dialogWidth = (int)(WINDOW_DELETE_WIDTH*scale);
-            int dialogHeight = (int)(WINDOW_DELETE_HEIGHT*scale);
-            Display d = m.getDefaultDisplay();
-            if (window != null) {
-                WindowManager.LayoutParams params = window.getAttributes();
-                window.setLayout(dialogWidth, dialogHeight);
-                // Anchor the dialog to where the user actually clicked. The popup menu is rendered
-                // in an overlay window, so PopupContainerWithArrow.x/y (recorded only by the
-                // drag-layer touch pipeline) are stale here; use the clicked view's on-screen
-                // location instead.
-                int[] location = new int[2];
-                view.getLocationOnScreen(location);
-                int anchorX = location[0] + view.getWidth() / 2;
-                int anchorY = location[1] + view.getHeight() / 2;
-                // Use an explicit gravity so that x/y are unambiguous (dialogs otherwise center
-                // themselves and the offsets would be interpreted relative to the screen center).
-                params.gravity = Gravity.TOP | Gravity.LEFT;
-                params.x = Math.max(0, Math.min(anchorX - dialogWidth / 2,
-                        d.getWidth() - dialogWidth));
-                params.y = Math.max(0, Math.min(anchorY - dialogHeight / 2,
-                        d.getHeight() - dialogHeight));
-                window.setAttributes(params);
-            }
-            alertDialog.show();
-            
+            showDeleteConfirmation(launcher, mOriginalView,
+                    launcher.getString(R.string.desktop_delete_tips), () -> {
+                        deleteItem(launcher, mOriginalView, mItemInfo);
+                        dismissTaskMenuView();
+                        launcher.bindForceWorkspace();
+                    });
         }
+    }
+
+    /**
+     * System shortcut that deletes every selected home screen item (called when right-clicking a
+     * selected icon while a multi-selection is active). Falls back to deleting just the clicked
+     * item if the selection somehow disappeared by the time the menu entry is tapped.
+     */
+    public static class AppRemoveSelected<T extends ActivityContext> extends SystemShortcut {
+
+        /**
+         * The items that were selected when the context menu was built. Opening/dismissing the
+         * menu collapses the live selection down to just the clicked icon (desktop-style focus),
+         * so the actual box/multi-selection must be remembered here or only one item ends up
+         * deleted.
+         */
+        private final List<View> mSelectedViews;
+
+        public AppRemoveSelected(T target, ItemInfo itemInfo, @NonNull View originalView,
+                @NonNull List<View> selectedViews) {
+            super(R.drawable.ic_remove_no_shadow, R.string.desktop_delete_selected_menu, target,
+                    itemInfo, originalView);
+            mSelectedViews = new ArrayList<>(selectedViews);
+        }
+
+        @Override
+        public void onClick(View view) {
+            dismissTaskMenuView();
+            Launcher launcher = Launcher.getLauncher(view.getContext());
+            List<View> selected = mSelectedViews;
+            final int count = selected.size();
+            if (count < 2) {
+                // No real multi-selection anymore; behave like a regular single delete.
+                showDeleteConfirmation(launcher, mOriginalView,
+                        launcher.getString(R.string.desktop_delete_tips), () -> {
+                            deleteItem(launcher, mOriginalView, mItemInfo);
+                            dismissTaskMenuView();
+                            launcher.bindForceWorkspace();
+                        });
+                return;
+            }
+            String message = launcher.getString(R.string.desktop_delete_selected_tips, count);
+            showDeleteConfirmation(launcher, mOriginalView, message, () -> {
+                // Snapshot the exact items to delete up front, so that a workspace rebind during
+                // deletion can never change what ends up removed (nor let a stale view break the
+                // loop and silently skip the remaining files).
+                final List<ItemInfo> infos = new ArrayList<>();
+                final List<View> views = new ArrayList<>();
+                for (View selectedView : selected) {
+                    if (selectedView.getTag() instanceof ItemInfo selectedInfo) {
+                        infos.add(selectedInfo);
+                        views.add(selectedView);
+                    }
+                }
+                // Delete the files one at a time on a background thread, waiting for each one to
+                // actually move to the trash before starting the next, and only afterwards remove
+                // the workspace entries and rebuild. If every delete were dispatched as a
+                // fire-and-forget IPC and the workspace force-reloaded immediately, the still
+                // queued trash jobs could be dropped before they run.
+                new Thread(() -> {
+                    try {
+                        for (int i = 0; i < infos.size(); i++) {
+                            launcher.deleteDesktopFileSync(
+                                    buildFilePathForDelete(infos.get(i), views.get(i)));
+                        }
+                    } finally {
+                        launcher.runOnUiThread(() -> {
+                            for (int i = 0; i < infos.size(); i++) {
+                                try {
+                                    launcher.removeItem(views.get(i), infos.get(i), true);
+                                } catch (Exception e) {
+                                    Log.e(TAG, "failed to remove workspace item after delete", e);
+                                }
+                            }
+                            dismissTaskMenuView();
+                            launcher.getWorkspace().clearItemSelection();
+                            launcher.bindForceWorkspace();
+                        });
+                    }
+                }, "delete-selected").start();
+            });
+        }
+    }
+
+    /**
+     * Shows the "delete" confirmation dialog anchored near the clicked view, and runs
+     * [onConfirm] when the user confirms the deletion.
+     */
+    private static void showDeleteConfirmation(Launcher launcher, View anchorView,
+            CharSequence message, Runnable onConfirm) {
+        AlertDialog alertDialog = new AlertDialog.Builder(
+                anchorView.getContext(), R.style.RoundedAlertDialog)
+                .setTitle(R.string.desktop_tips)
+                .setMessage(message)
+                .setNegativeButton(R.string.desktop_cancel, null)
+                .setPositiveButton(R.string.desktop_delete,
+                        (dialog, which) -> {
+                            dialog.dismiss();
+                            onConfirm.run();
+                        })
+                .create();
+        alertDialog.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
+
+        Window window = alertDialog.getWindow();
+        WindowManager m = launcher.getWindowManager();
+        float scale = FileUtils.getDpiScale(launcher);
+        int dialogWidth = (int) (WINDOW_DELETE_WIDTH * scale);
+        int dialogHeight = (int) (WINDOW_DELETE_HEIGHT * scale);
+        Display d = m.getDefaultDisplay();
+        if (window != null) {
+            WindowManager.LayoutParams params = window.getAttributes();
+            window.setLayout(dialogWidth, dialogHeight);
+            // Anchor the dialog to where the user actually clicked. The popup menu is rendered
+            // in an overlay window, so PopupContainerWithArrow.x/y (recorded only by the
+            // drag-layer touch pipeline) are stale here; use the clicked view's on-screen
+            // location instead.
+            int[] location = new int[2];
+            anchorView.getLocationOnScreen(location);
+            int anchorX = location[0] + anchorView.getWidth() / 2;
+            int anchorY = location[1] + anchorView.getHeight() / 2;
+            // Use an explicit gravity so that x/y are unambiguous (dialogs otherwise center
+            // themselves and the offsets would be interpreted relative to the screen center).
+            params.gravity = Gravity.TOP | Gravity.LEFT;
+            params.x = Math.max(0, Math.min(anchorX - dialogWidth / 2,
+                    d.getWidth() - dialogWidth));
+            params.y = Math.max(0, Math.min(anchorY - dialogHeight / 2,
+                    d.getHeight() - dialogHeight));
+            window.setAttributes(params);
+        }
+        alertDialog.show();
+    }
+
+    /**
+     * Deletes a single home screen item. For directories, documents and FDE desktop files this
+     * also removes the underlying file/folder through the document app.
+     */
+    private static void deleteItem(Launcher launcher, View view, ItemInfo itemInfo) {
+        launcher.gotoDocApp(FileUtils.DELETE_FILE, buildFilePathForDelete(itemInfo, view));
+        if (view != null) {
+            launcher.removeItem(view, itemInfo, true);
+        }
+    }
+
+    /**
+     * Returns the actual on-disk path DocumentsUI should move to the trash for the given item,
+     * so the single-delete and batch-delete flows always target the same file.
+     */
+    private static String buildFilePathForDelete(ItemInfo itemInfo, View view) {
+        if (itemInfo.itemType == ITEM_TYPE_DIRECTORY
+                || itemInfo.itemType == ITEM_TYPE_DOCUMENT
+                || itemInfo.itemType == ITEM_TYPE_LINUX_APP) {
+            return FileUtils.PATH_ID_DESKTOP + itemInfo.title;
+        }
+        String packageName = null;
+        if (itemInfo.getTargetComponent() != null
+                && itemInfo.getTargetComponent().getPackageName() != null) {
+            packageName = itemInfo.getTargetComponent().getPackageName();
+        } else if (view != null) {
+            packageName = FileUtils.getPackageNameByAppName(
+                    view.getContext(), itemInfo.title.toString());
+        }
+        String fileName = itemInfo.title.toString();
+        if (packageName != null) {
+            fileName = packageName + "_fde.desktop";
+        }
+        return FileUtils.isOpenAppFusion()
+                ? FileUtils.PATH_ID_DESKTOP + fileName
+                : FileUtils.PATH_ID_TEMP + fileName;
     }
 
 

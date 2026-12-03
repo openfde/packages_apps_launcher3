@@ -180,6 +180,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -244,6 +245,12 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
      * CellInfo for the cell that is currently being dragged
      */
     protected CellInfo mDragInfo;
+
+    /**
+     * The group of selected icons being dragged together, or null when the current drag only
+     * involves a single item (or no selection).
+     */
+    private MultiDragCluster mMultiDragCluster;
 
     /**
      * Target drop area calculated during last acceptDrop call.
@@ -1756,6 +1763,7 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
      */
     public void clearItemSelection() {
         mLauncher.getWorkspaceItemClickHandler().clearSelection();
+        mLauncher.getActivityComponent().getWorkspaceSelectionManager().clearSelection();
         mapOverItems((info, view) -> {
             view.setSelected(false);
             return false;
@@ -1763,6 +1771,13 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
         // Also drop the keyboard focus so that a Tab-key highlight does not linger after a mouse
         // interaction (keeps the mouse and Tab-key selections in sync).
         mLauncher.getDragLayer().clearFocus();
+    }
+
+    /**
+     * Returns the views currently selected on the home screen (icons, folders, app pairs).
+     */
+    public Set<View> getSelectedWorkspaceViews() {
+        return mLauncher.getActivityComponent().getWorkspaceSelectionManager().getSelectedViews();
     }
 
     public void onWallpaperTap(MotionEvent ev) {
@@ -1870,8 +1885,15 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
     public void startDrag(CellInfo cellInfo, DragOptions options) {
         View child = cellInfo.cell;
 
-        // An item which is picked up is being moved, so it must not stay selected.
-        child.setSelected(false);
+        // If the dragged item is part of a multi-selection, remember the whole group so that on
+        // drop every selected icon moves together (the group is translated by the same amount as
+        // the anchor item).
+        mMultiDragCluster = MultiDragCluster.capture(mLauncher, child);
+
+        if (mMultiDragCluster == null) {
+            // An item which is picked up is being moved, so it must not stay selected.
+            child.setSelected(false);
+        }
 
         mDragInfo = cellInfo;
         child.setVisibility(INVISIBLE);
@@ -2164,6 +2186,14 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
             mTargetCell = findNearestArea((int) mDragViewVisualCenter[0],
                     (int) mDragViewVisualCenter[1], minSpanX, minSpanY, dropTargetLayout,
                     mTargetCell);
+
+            if (mMultiDragCluster != null) {
+                // Multi-selection drag: only track the drop outline at the nearest empty cell; do
+                // not reshuffle the grid for the preview (the whole selected group moves on drop,
+                // so the other selected icons must not be animated around while dragging).
+                return true;
+            }
+
             float distance = dropTargetLayout.getDistanceFromWorkspaceCellVisualCenter(
                     mDragViewVisualCenter[0], mDragViewVisualCenter[1], mTargetCell);
             if (mCreateUserFolderOnDrop && willCreateUserFolder(d.dragInfo,
@@ -2441,6 +2471,16 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
             }
             boolean droppedOnOriginalCellDuringTransition = false;
             if (dropTargetLayout != null && !d.cancelled) {
+                // Multi-selection drag: move the whole selected group together. This is only
+                // supported when dropping back onto the very same workspace page the group came
+                // from; dropping anywhere else falls back to a regular single-item drop.
+                if (mMultiDragCluster != null) {
+                    if (dropTargetLayout == getParentCellLayoutForView(cell)) {
+                        handleMultiDragDrop(d, dropTargetLayout);
+                        return;
+                    }
+                    mMultiDragCluster = null;
+                }
                 // Move internally
                 boolean hasMovedLayouts = (getParentCellLayoutForView(cell) != dropTargetLayout);
                 boolean hasMovedIntoHotseat = mLauncher.isHotseatLayout(dropTargetLayout);
@@ -3643,6 +3683,257 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
     }
 
     /**
+     * Handles dropping a multi-selected group of icons onto the same workspace page, translating
+     * the whole group by the same cell delta as the item that was dragged (the anchor).
+     *
+     * <p>The relative layout of the selected icons is preserved; items which would end up outside
+     * of the grid (or overlapping an unselected icon) are shifted to the nearest free cell.
+     * Selection is preserved after the drop.
+     */
+    private void handleMultiDragDrop(DragObject d, CellLayout dropTargetLayout) {
+        MultiDragCluster cluster = mMultiDragCluster;
+        if (cluster == null) return;
+
+        final View cell = cluster.anchorView;
+        // Where the anchor item visually ended up, as its nearest cell (ignoring occupancy).
+        int[] anchorTarget = findNearestArea((int) mDragViewVisualCenter[0],
+                (int) mDragViewVisualCenter[1], cluster.anchorInfo.spanX,
+                cluster.anchorInfo.spanY, dropTargetLayout, mTargetCell);
+        int deltaX = anchorTarget[0] - cluster.anchorOrigCellX;
+        int deltaY = anchorTarget[1] - cluster.anchorOrigCellY;
+
+        // Free the cells currently held by the group so the collision resolution below only sees
+        // the (unselected) items the group cannot overlap.
+        for (MultiDragCluster.ClusterItem item : cluster.items) {
+            if (item.view.getParent() == dropTargetLayout.getShortcutsAndWidgets()) {
+                dropTargetLayout.markCellsAsUnoccupiedForView(item.view);
+            }
+        }
+
+        // Translate every selected item by the same delta and resolve collisions / clamping.
+        for (MultiDragCluster.ClusterItem item : cluster.items) {
+            item.newCellX = item.origCellX + deltaX;
+            item.newCellY = item.origCellY + deltaY;
+        }
+        resolveClusterCollisions(dropTargetLayout, cluster);
+
+        boolean moved = false;
+        for (MultiDragCluster.ClusterItem item : cluster.items) {
+            if (item.newCellX != item.origCellX || item.newCellY != item.origCellY) {
+                moved = true;
+                break;
+            }
+        }
+
+        // Apply the new cells to the views, the in-memory item info and the database.
+        for (MultiDragCluster.ClusterItem item : cluster.items) {
+            item.info.cellX = item.newCellX;
+            item.info.cellY = item.newCellY;
+            item.info.screenId = item.screenId;
+            item.info.container = CONTAINER_DESKTOP;
+            CellLayoutLayoutParams lp = (CellLayoutLayoutParams) item.view.getLayoutParams();
+            lp.setTmpCellX(item.newCellX);
+            lp.setCellX(item.newCellX);
+            lp.setTmpCellY(item.newCellY);
+            lp.setCellY(item.newCellY);
+            lp.cellHSpan = item.spanX;
+            lp.cellVSpan = item.spanY;
+            lp.isLockedToGrid = true;
+            dropTargetLayout.onDropChild(item.view);
+            if (moved) {
+                mLauncher.getModelWriter().modifyItemInDatabase(item.info, item.info.container,
+                        item.info.screenId, item.info.cellX, item.info.cellY,
+                        item.spanX, item.spanY);
+            }
+        }
+
+        if (moved) {
+            // Animate the drag ghost onto the anchor's new position; the anchor cell (kept hidden
+            // during the drag) is revealed again at the end of the animation.
+            mLauncher.getDragLayer().animateViewIntoPosition(d.dragView, cell, -1, this);
+        } else {
+            // Nothing moved (the group was dropped back onto its original spot).
+            d.deferDragViewCleanupPostAnimation = false;
+            cell.setVisibility(VISIBLE);
+        }
+
+        if (!mLauncher.isInState(EDIT_MODE)) {
+            mLauncher.getStateManager().goToState(NORMAL, SPRING_LOADED_EXIT_DELAY);
+        }
+        mStatsLogManager.logger().withItemInfo(d.dragInfo).withInstanceId(d.logInstanceId)
+                .log(LauncherEvent.LAUNCHER_ITEM_DROP_COMPLETED);
+    }
+
+    /**
+     * Assigns a final, non-conflicting cell to every item of a multi-selection cluster. Items are
+     * placed in order of their original distance from the anchor so the group stays coherent, and
+     * any item that would land on an occupied cell or outside of the grid is shifted to the nearest
+     * free cell.
+     */
+    private void resolveClusterCollisions(CellLayout layout, MultiDragCluster cluster) {
+        final int countX = layout.getCountX();
+        final int countY = layout.getCountY();
+        boolean[][] occupied = new boolean[countX][countY];
+        for (int x = 0; x < countX; x++) {
+            for (int y = 0; y < countY; y++) {
+                occupied[x][y] = layout.isOccupied(x, y);
+            }
+        }
+
+        List<MultiDragCluster.ClusterItem> ordered = new ArrayList<>(cluster.items);
+        ordered.sort((a, b) -> Integer.compare(
+                cluster.distanceFromAnchor(a), cluster.distanceFromAnchor(b)));
+
+        for (MultiDragCluster.ClusterItem item : ordered) {
+            int[] cell = nearestFreeCell(layout, occupied, item.newCellX, item.newCellY,
+                    item.spanX, item.spanY);
+            if (cell == null) {
+                // No free cell at all; keep the item where it was.
+                item.newCellX = item.origCellX;
+                item.newCellY = item.origCellY;
+                markOccupied(occupied, item.newCellX, item.newCellY, item.spanX, item.spanY);
+            } else {
+                item.newCellX = cell[0];
+                item.newCellY = cell[1];
+                markOccupied(occupied, item.newCellX, item.newCellY, item.spanX, item.spanY);
+            }
+        }
+    }
+
+    private static boolean canPlace(CellLayout layout, boolean[][] occupied,
+            int cellX, int cellY, int spanX, int spanY) {
+        if (cellX < 0 || cellY < 0 || cellX + spanX > occupied.length
+                || cellY + spanY > occupied[0].length) {
+            return false;
+        }
+        for (int x = cellX; x < cellX + spanX; x++) {
+            for (int y = cellY; y < cellY + spanY; y++) {
+                if (occupied[x][y]) return false;
+            }
+        }
+        return true;
+    }
+
+    private static void markOccupied(boolean[][] occupied,
+            int cellX, int cellY, int spanX, int spanY) {
+        for (int x = cellX; x < cellX + spanX && x < occupied.length; x++) {
+            for (int y = cellY; y < cellY + spanY && y < occupied[0].length; y++) {
+                occupied[x][y] = true;
+            }
+        }
+    }
+
+    /** Finds the free cell closest to (cellX, cellY), or null if there is no free cell. */
+    private int[] nearestFreeCell(CellLayout layout, boolean[][] occupied,
+            int cellX, int cellY, int spanX, int spanY) {
+        if (canPlace(layout, occupied, cellX, cellY, spanX, spanY)) {
+            return new int[]{cellX, cellY};
+        }
+        int maxRadius = Math.max(occupied.length, occupied[0].length);
+        for (int radius = 1; radius <= maxRadius; radius++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dy = -radius; dy <= radius; dy++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) != radius) continue;
+                    int nx = cellX + dx;
+                    int ny = cellY + dy;
+                    if (canPlace(layout, occupied, nx, ny, spanX, spanY)) {
+                        return new int[]{nx, ny};
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Captures the currently selected icons together with their cell positions when a drag starts
+     * on one of them. Returns null when the dragged view is not part of a multi-selection (or when
+     * there is nothing else selected), in which case the workspace behaves like a single-item drag.
+     */
+    private static final class MultiDragCluster {
+
+        final View anchorView;
+        final ItemInfo anchorInfo;
+        final int anchorOrigCellX;
+        final int anchorOrigCellY;
+        final List<ClusterItem> items = new ArrayList<>();
+
+        private MultiDragCluster(View anchorView, ItemInfo anchorInfo,
+                int anchorOrigCellX, int anchorOrigCellY) {
+            this.anchorView = anchorView;
+            this.anchorInfo = anchorInfo;
+            this.anchorOrigCellX = anchorOrigCellX;
+            this.anchorOrigCellY = anchorOrigCellY;
+        }
+
+        int distanceFromAnchor(ClusterItem item) {
+            return Math.abs(item.origCellX - anchorOrigCellX)
+                    + Math.abs(item.origCellY - anchorOrigCellY);
+        }
+
+        static MultiDragCluster capture(Launcher launcher, View child) {
+            if (!(child.getTag() instanceof ItemInfo)) return null;
+            Set<View> selected = launcher.getActivityComponent()
+                    .getWorkspaceSelectionManager().getSelectedViews();
+            if (selected.size() <= 1 || !selected.contains(child)) return null;
+
+            MultiDragCluster cluster = null;
+            List<ClusterItem> ordered = new ArrayList<>();
+
+            // Put the anchor item first so that it defines the primary drop location.
+            for (View view : selected) {
+                if (view == child) {
+                    CellPos pos = launcher.getCellPosMapper().mapModelToPresenter(
+                            (ItemInfo) child.getTag());
+                    ItemInfo info = (ItemInfo) child.getTag();
+                    cluster = new MultiDragCluster(child, info, pos.cellX, pos.cellY);
+                    ordered.add(makeItem(view, info, pos));
+                    break;
+                }
+            }
+            if (cluster == null) return null;
+
+            for (View view : selected) {
+                if (view == child || !(view.getTag() instanceof ItemInfo info)) continue;
+                CellPos pos = launcher.getCellPosMapper().mapModelToPresenter(info);
+                // Only include items on the same workspace page as the anchor to keep the group
+                // move predictable.
+                if (pos.screenId == cluster.anchorInfo.screenId) {
+                    ordered.add(makeItem(view, info, pos));
+                }
+            }
+            cluster.items.addAll(ordered);
+            return cluster.items.size() > 1 ? cluster : null;
+        }
+
+        private static ClusterItem makeItem(View view, ItemInfo info, CellPos pos) {
+            ClusterItem item = new ClusterItem();
+            item.view = view;
+            item.info = info;
+            item.spanX = info.spanX;
+            item.spanY = info.spanY;
+            item.screenId = pos.screenId;
+            item.container = info.container;
+            item.origCellX = pos.cellX;
+            item.origCellY = pos.cellY;
+            return item;
+        }
+
+        static final class ClusterItem {
+            View view;
+            ItemInfo info;
+            int spanX;
+            int spanY;
+            int screenId;
+            int container;
+            int origCellX;
+            int origCellY;
+            int newCellX;
+            int newCellY;
+        }
+    }
+
+    /**
      * Called at the end of a drag which originated on the workspace.
      */
     public void onDropCompleted(final View target, final DragObject d,
@@ -3669,6 +3960,7 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
         if (d.cancelled && cell != null) {
             cell.setVisibility(VISIBLE);
         }
+        mMultiDragCluster = null;
         mDragInfo = null;
     }
 

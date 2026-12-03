@@ -15,10 +15,6 @@
  */
 package com.android.launcher3.touch;
 
-import static com.android.launcher3.LauncherSettings.Favorites.CONTAINER_DESKTOP;
-import static com.android.launcher3.LauncherSettings.Favorites.CONTAINER_HOTSEAT;
-import static com.android.launcher3.LauncherSettings.Favorites.CONTAINER_HOTSEAT_PREDICTION;
-
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -32,15 +28,15 @@ import androidx.annotation.Nullable;
 
 import com.android.launcher3.Launcher;
 import com.android.launcher3.UtilitiesKt;
-import com.android.launcher3.model.data.ItemInfo;
-
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
+import com.android.launcher3.WorkspaceSelectionManager;
+import com.android.launcher3.WorkspaceSelectionManager.ItemSelectionType;
 
 /**
  * Click handling for the icons, folders and app pairs placed on the home screen.
+ *
+ * <p>This handler only decides <em>when</em> a click selects versus launches; the actual selection
+ * state is managed by the shared {@link WorkspaceSelectionManager} (the single source of truth for
+ * the home screen selection, also used by the mouse box selection).
  *
  * <p>A single click selects the item, which draws a selection frame around it. The selection
  * follows the desktop (Windows) conventions:
@@ -76,13 +72,6 @@ public class WorkspaceItemClickHandler implements OnClickListener {
     @Nullable
     private View mPendingView;
     private long mLastTapTime;
-
-    /** The items currently selected on the home screen. */
-    private final Set<View> mSelectedViews = new HashSet<>();
-
-    /** Anchor of the selection, used as the starting point for a Shift range selection. */
-    @Nullable
-    private View mAnchorView;
 
     /**
      * Modifier keys (Ctrl/Shift) held down during the most recent touch event, forwarded to this
@@ -159,8 +148,8 @@ public class WorkspaceItemClickHandler implements OnClickListener {
         if (v == mPendingView && now - mLastTapTime <= ViewConfiguration.getDoubleTapTimeout()) {
             // Second tap of a double tap, run the regular click action instead of selecting.
             cancelPendingSelection();
-            setViewSelected(v, false);
-            mSelectedViews.remove(v);
+            // Launching an item from a selection clears the selection (desktop behavior).
+            selectionManager(v).clearSelection();
             // A double tap launches the item, so remove any lingering keyboard focus highlight.
             v.clearFocus();
             mDefaultHandler.onClick(v);
@@ -184,15 +173,11 @@ public class WorkspaceItemClickHandler implements OnClickListener {
     }
 
     /**
-     * Clears the selection of all the items on the home screen.
+     * Clears the selection of all the items on the home screen. Kept for compatibility; the actual
+     * clearing is done by the {@link WorkspaceSelectionManager}.
      */
     public void clearSelection() {
         cancelPendingSelection();
-        for (View view : mSelectedViews) {
-            setViewSelected(view, false);
-        }
-        mSelectedViews.clear();
-        mAnchorView = null;
     }
 
     /** Reads and resets the captured modifier key state of this click. */
@@ -204,70 +189,10 @@ public class WorkspaceItemClickHandler implements OnClickListener {
 
     private void handleModifiedClick(View v, int meta) {
         if ((meta & KeyEvent.META_SHIFT_ON) != 0) {
-            selectRange(v);
+            selectionManager(v).updateItemSelection(v, ItemSelectionType.RANGE);
         } else {
-            toggleSelected(v);
+            selectionManager(v).updateItemSelection(v, ItemSelectionType.TOGGLE_SINGLE);
         }
-    }
-
-    /**
-     * Toggles the clicked item in and out of the multi-selection, keeping the rest of the
-     * selection unchanged. The clicked item becomes the anchor of the selection.
-     */
-    private void toggleSelected(View view) {
-        if (view.isSelected()) {
-            setViewSelected(view, false);
-            mSelectedViews.remove(view);
-            // The item is no longer selected, also drop its keyboard focus highlight.
-            view.clearFocus();
-        } else {
-            setViewSelected(view, true);
-            mSelectedViews.add(view);
-            // Move keyboard focus along with the selection, so that any previous Tab-key highlight
-            // disappears and both highlights stay in sync.
-            moveFocusTo(view);
-        }
-        mAnchorView = view;
-    }
-
-    /**
-     * Selects a contiguous range of items between the anchor and the clicked item, similar to a
-     * Shift+click on a Windows desktop. Items outside of the range are deselected.
-     */
-    private void selectRange(View target) {
-        View anchor = mAnchorView;
-        if (anchor == null || !anchor.isAttachedToWindow()) {
-            // Without a valid anchor a Shift click behaves like a plain selection.
-            selectSingle(target);
-            return;
-        }
-
-        long anchorPos = getItemPosition(anchor);
-        long targetPos = getItemPosition(target);
-        long minPos = Math.min(anchorPos, targetPos);
-        long maxPos = Math.max(anchorPos, targetPos);
-
-        mSelectedViews.clear();
-        for (View item : collectHomeScreenItems(target)) {
-            long pos = getItemPosition(item);
-            boolean inRange = item == anchor || item == target || (pos >= minPos && pos <= maxPos);
-            setViewSelected(item, inRange);
-            if (inRange) {
-                mSelectedViews.add(item);
-            }
-        }
-        // Move keyboard focus along with the selection to keep the two highlights in sync.
-        moveFocusTo(target);
-    }
-
-    /** Selects only the given item, deselecting everything else, and marks it as the anchor. */
-    private void selectSingle(View view) {
-        clearSelection();
-        setViewSelected(view, true);
-        mSelectedViews.add(view);
-        mAnchorView = view;
-        // Move keyboard focus along with the selection to keep the two highlights in sync.
-        moveFocusTo(view);
     }
 
     private void selectPendingView() {
@@ -277,58 +202,13 @@ public class WorkspaceItemClickHandler implements OnClickListener {
         if (view == null || !view.isAttachedToWindow() || view.getVisibility() != View.VISIBLE) {
             return;
         }
-        selectSingle(view);
+        selectionManager(view).updateItemSelection(view, ItemSelectionType.SELECT_SINGLE);
     }
 
-    private static void setViewSelected(View view, boolean selected) {
-        if (view.isSelected() != selected) {
-            view.setSelected(selected);
-            view.invalidate();
-        }
-    }
-
-    /**
-     * Moves keyboard focus to the given view, so that the selection highlight and the Tab-key
-     * focus highlight stay in sync: making a new mouse selection clears the previous Tab-key
-     * highlight (the previously focused item loses focus and stops drawing its box).
-     */
-    private static void moveFocusTo(View view) {
-        if (!view.isFocused()) {
-            view.requestFocus();
-        }
-    }
-
-    /**
-     * Collects all the items which are selectable on the home screen (desktop and hotseat).
-     */
-    private static List<View> collectHomeScreenItems(View anyView) {
-        List<View> items = new ArrayList<>();
-        Launcher launcher = Launcher.getLauncher(anyView.getContext());
-        launcher.getWorkspace().mapOverItems((info, view) -> {
-            if (isHomeScreenItem(view)) {
-                items.add(view);
-            }
-            return false; // Continue iterating.
-        });
-        return items;
-    }
-
-    /**
-     * Returns a comparable position (page, row, column) of a home screen item, used to compute
-     * the range of a Shift selection in a row-major order, similar to a Windows desktop.
-     */
-    private static long getItemPosition(View view) {
-        Object tag = view.getTag();
-        if (tag instanceof ItemInfo info
-                && (info.container == CONTAINER_DESKTOP
-                        || info.container == CONTAINER_HOTSEAT
-                        || info.container == CONTAINER_HOTSEAT_PREDICTION)) {
-            int page = Math.max(0, info.screenId);
-            int row = Math.max(0, info.cellY);
-            int col = Math.max(0, info.cellX);
-            return page * 1_000_000_000L + row * 1_000_000L + col;
-        }
-        return 0;
+    private static WorkspaceSelectionManager selectionManager(View view) {
+        return Launcher.getLauncher(view.getContext())
+                .getActivityComponent()
+                .getWorkspaceSelectionManager();
     }
 
     /**

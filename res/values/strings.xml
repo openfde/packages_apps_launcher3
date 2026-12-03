@@ -726,6 +726,8 @@
     <string name="desktop_delete_tips">"is delete?"</string>
     <string name="desktop_delete">"delete"</string>
     <string name="desktop_cancel">"cancel"</string>
+    <string name="desktop_delete_selected_menu">"Delete selected"</string>
+    <string name="desktop_delete_selected_tips">"Delete these %1$d selected items?"</string>
     <string name="desktop_ok">"OK"</string>
     <string name="desktop_rename">"Rename"</string>
     

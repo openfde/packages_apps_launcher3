@@ -246,6 +246,7 @@ import com.android.launcher3.util.TouchController;
 import com.android.launcher3.util.TraceHelper;
 import com.android.launcher3.util.ViewEx;
 import com.android.launcher3.util.WallpaperThemeManager;
+import com.android.launcher3.views.ActivityContext;
 import com.android.launcher3.views.FloatingIconView;
 import com.android.launcher3.views.FloatingSurfaceView;
 import com.android.launcher3.views.OptionsPopupView;
@@ -2944,13 +2945,47 @@ public class Launcher extends StatefulActivity<LauncherState>
         // }
         // return Stream.of(APP_INFO, WIDGETS, INSTALL);
         
+        Stream<SystemShortcut.Factory> shortcuts;
         if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DIRECTORY || itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DOCUMENT){
-            return Stream.of(APP_OPEN, APP_COPY,APP_CUT,APP_RENAME,APP_REMOVE, WIDGETS, INSTALL);
+            shortcuts = Stream.of(APP_OPEN, APP_COPY,APP_CUT,APP_RENAME,APP_REMOVE, WIDGETS, INSTALL);
         }else if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_LINUX_APP || itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP ){
-            return Stream.of(APP_OPEN,APP_REMOVE);
+            shortcuts = Stream.of(APP_OPEN,APP_REMOVE);
         }else{
-            return Stream.of(APP_OPEN, APP_REMOVE, WIDGETS, INSTALL);
+            shortcuts = Stream.of(APP_OPEN, APP_REMOVE, WIDGETS, INSTALL);
         }
+        // Desktop (FDE) launcher: when the right-clicked item belongs to a multi-selection, offer
+        // deleting the whole selected group at once.
+        if (isInMultiSelection(itemInfo)) {
+            // Snapshot the full multi-selection while the menu is being built. If the user now
+            // right-clicks an already selected icon, opening/dismissing the context menu collapses
+            // the live selection down to just that icon; the delete-selected action must remember
+            // the whole set that was actually selected or only the clicked file gets deleted.
+            final List<View> selectedAtMenuBuild =
+                    new ArrayList<>(getWorkspace().getSelectedWorkspaceViews());
+            shortcuts = Stream.concat(shortcuts, Stream.of(
+                    (SystemShortcut.Factory<ActivityContext>) (activity, i, originalView) ->
+                            new SystemShortcut.AppRemoveSelected(
+                                    activity, i, originalView, selectedAtMenuBuild)));
+        }
+        return shortcuts;
+    }
+
+    /**
+     * Returns true if the given item is part of a multi-item home screen selection (i.e. more than
+     * the clicked item is selected). Used to surface the "delete selected" shortcut when the user
+     * right-clicks an already selected icon.
+     */
+    private boolean isInMultiSelection(ItemInfo itemInfo) {
+        if (getWorkspace() == null) return false;
+        int selectedCount = 0;
+        boolean containsItem = false;
+        for (View view : getWorkspace().getSelectedWorkspaceViews()) {
+            selectedCount++;
+            if (view.getTag() instanceof ItemInfo info && info.id == itemInfo.id) {
+                containsItem = true;
+            }
+        }
+        return containsItem && selectedCount > 1;
     }
 
     /**
@@ -3472,6 +3507,26 @@ public class Launcher extends StatefulActivity<LauncherState>
                 }
             }
         }).start();  
+    }
+
+    /**
+     * Deletes (moves to trash) a single desktop file synchronously.
+     *
+     * <p>Unlike {@link #gotoDocApp(String, String)} — which fires the IPC and returns immediately
+     * — this blocks until DocumentsUI has actually moved the file to the trash before returning.
+     * Batch deletion of multiple selected items uses this so that every file is really deleted:
+     * with the fire-and-forget variant, several simultaneous operations plus the immediate
+     * workspace rebuild only reliably let the very first file through, i.e. "multi-select delete
+     * removed just one file".
+     */
+    public void deleteDesktopFileSync(String path) {
+        try {
+            if (idocAidl != null) {
+                idocAidl.basicIpcMethon(FileUtils.DELETE_FILE, path);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "deleteDesktopFileSync failed: " + path, e);
+        }
     }
 
     public void openAppListPage(){
