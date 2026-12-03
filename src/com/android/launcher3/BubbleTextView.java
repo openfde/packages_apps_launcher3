@@ -129,6 +129,7 @@ import java.util.Locale;
 import com.android.launcher3.util.FileUtils;
 import android.graphics.BitmapFactory;
 import android.graphics.Bitmap;
+import android.media.MediaMetadataRetriever;
 import com.android.launcher3.R;
 import java.io.File;
 import java.util.Map;
@@ -634,11 +635,11 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
             int resId =  R.mipmap.ic_doc_document;
             String fileType = FileUtils.getFileTyle(fileName);
             if(fileType !=null){
-                 if(fileType.contains("png") || fileType.contains("jpg")||fileType.contains("svg")){
+                 if(isImageType(fileType)){
                     resId =  R.mipmap.ic_doc_image;
                  }else if(fileType.contains("mp3") || fileType.contains("wav")|| fileType.contains("aac") || fileType.contains("flac") || fileType.contains("ogg")  ){
                     resId =  R.mipmap.ic_doc_audio;
-                 }else if(fileType.contains("mp4") || fileType.contains("avi") || fileType.contains("mov") || fileType.contains("wmv") || fileType.contains("mpg") || fileType.contains("flv") || fileType.contains("3gp")   ){
+                 }else if(isVideoType(fileType)){
                     resId =  R.mipmap.ic_doc_video;
                  }else if(fileType.contains("txt") || fileType.contains("md") || fileType.contains("xml")  || fileType.contains("java")  || fileType.contains("htm") || fileType.contains("json")  ){
                     resId =  R.mipmap.ic_doc_document;
@@ -667,7 +668,30 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
                 resId =  R.mipmap.ic_unkown;
             }
             Log.i(TAG,"bellaLauncher applyIconAndLabel  fileName: "+fileName + " ,fileType  "+fileType);
-            bitmap = BitmapFactory.decodeResource(getContext().getResources(),resId);
+            // For image/video documents, prefer showing the real file thumbnail (a real picture
+            // or the first video frame). Only fall back to the generic ic_doc_image / ic_doc_video
+            // placeholder when no thumbnail can be loaded (e.g. file missing or undecodable).
+            Bitmap fallback = BitmapFactory.decodeResource(getContext().getResources(),resId);
+            Bitmap thumbnail = loadDocumentThumbnail(fileName, fileType);
+            bitmap = thumbnail != null ? thumbnail : fallback;
+            if(bitmap != null && fallback != null
+                    && (bitmap.getWidth() != fallback.getWidth()
+                        || bitmap.getHeight() != fallback.getHeight())){
+                // Keep the same display size as the generic fallback icon.
+                Bitmap scaled = FileUtils.scaleBitmap(bitmap, fallback.getWidth(), fallback.getHeight());
+                if(scaled != bitmap){
+                    bitmap.recycle();
+                }
+                bitmap = scaled;
+            }
+            if(thumbnail != null){
+                // Real image/video thumbnails get a rounded corner so they blend with the icons.
+                Bitmap rounded = FileUtils.getRoundedCornerBitmap(bitmap, 8);
+                if(rounded != bitmap){
+                    bitmap.recycle();
+                }
+                bitmap = rounded;
+            }
             iconDrawable = new FastBitmapDrawable(bitmap);
         }else if(info.itemType == LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP){
             try {
@@ -756,6 +780,81 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
         maybeApplyProgressLevel(info, oldIcon);
         setIcon(iconDrawable);
         applyLabel(info);
+    }
+
+    /** Returns true if the file extension corresponds to an image that can show a thumbnail. */
+    private static boolean isImageType(String fileType) {
+        return fileType.contains("png") || fileType.contains("jpg") || fileType.contains("jpeg")
+                || fileType.contains("svg") || fileType.contains("gif") || fileType.contains("bmp")
+                || fileType.contains("webp");
+    }
+
+    /** Returns true if the file extension corresponds to a video that can show a thumbnail. */
+    private static boolean isVideoType(String fileType) {
+        return fileType.contains("mp4") || fileType.contains("avi") || fileType.contains("mov")
+                || fileType.contains("wmv") || fileType.contains("mpg") || fileType.contains("mpeg")
+                || fileType.contains("flv") || fileType.contains("3gp") || fileType.contains("mkv")
+                || fileType.contains("webm");
+    }
+
+    /**
+     * Loads a thumbnail bitmap for an image/video document placed on the desktop: the actual
+     * picture for images, or the first video frame for videos. Returns null when the file cannot
+     * be found or decoded, so the caller falls back to the generic ic_doc_image / ic_doc_video icon.
+     */
+    private Bitmap loadDocumentThumbnail(String fileName, String fileType) {
+        if (fileType == null || (!isImageType(fileType) && !isVideoType(fileType))) {
+            return null;
+        }
+        // Resolve the real on-disk desktop path (same files enumerated by getAllDesktopFiles()),
+        // keeping a couple of legacy candidates as fallbacks.
+        String[] candidateDirs = new String[] {
+                FileUtils.getAllDesktopPath(),
+                FileUtils.getRootDesktopDir(),
+                FileUtils.PATH_ID_DESKTOP,
+        };
+        File file = null;
+        for (String dir : candidateDirs) {
+            File f = new File(dir, fileName);
+            if (f.exists() && f.isFile()) {
+                file = f;
+                break;
+            }
+        }
+        if (file == null) {
+            return null;
+        }
+        try {
+            if (isVideoType(fileType)) {
+                MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+                try {
+                    retriever.setDataSource(file.getAbsolutePath());
+                    return retriever.getFrameAtTime();
+                } finally {
+                    try {
+                        retriever.release();
+                    } catch (Exception ignored) {
+                    }
+                }
+            } else {
+                // Downsample large images so we never decode a full-resolution bitmap just to
+                // show a small desktop thumbnail.
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+                int sampleSize = 1;
+                while (bounds.outWidth / sampleSize > 1024
+                        || bounds.outHeight / sampleSize > 1024) {
+                    sampleSize *= 2;
+                }
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inSampleSize = sampleSize;
+                return BitmapFactory.decodeFile(file.getAbsolutePath(), options);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "bellaLauncher loadDocumentThumbnail: failed to load " + fileName, e);
+            return null;
+        }
     }
 
     /**
