@@ -55,7 +55,6 @@ import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.icu.text.MessageFormat;
-import android.text.Layout;
 import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.StaticLayout;
@@ -803,7 +802,7 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
      * be found or decoded, so the caller falls back to the generic ic_doc_image / ic_doc_video icon.
      */
     private Bitmap loadDocumentThumbnail(String fileName, String fileType) {
-        if (fileType == null || (!isImageType(fileType) && !isVideoType(fileType))) {
+        if (fileType == null || (!isImageType(fileType))) {
             return null;
         }
         File file = FileUtils.resolveDesktopFile(fileName);
@@ -812,16 +811,17 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
         }
         try {
             if (isVideoType(fileType)) {
-                MediaMetadataRetriever retriever = new MediaMetadataRetriever();
-                try {
-                    retriever.setDataSource(file.getAbsolutePath());
-                    return retriever.getFrameAtTime();
-                } finally {
-                    try {
-                        retriever.release();
-                    } catch (Exception ignored) {
-                    }
-                }
+                // MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+                // try {
+                //     retriever.setDataSource(file.getAbsolutePath());
+                //     return retriever.getFrameAtTime();
+                // } finally {
+                //     try {
+                //         retriever.release();
+                //     } catch (Exception ignored) {
+                //     }
+                // }
+                return null ;
             } else {
                 // Downsample large images so we never decode a full-resolution bitmap just to
                 // show a small desktop thumbnail.
@@ -1350,28 +1350,16 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
     }
 
     /**
-     * Returns the bounds, relative to this view, of the icon and the label of this item. Used to
-     * draw the selection highlight tightly around the item, instead of around the whole (cell
-     * sized) view.
+     * Returns the bounds, relative to this view, of the icon of this item. Every item draws its
+     * icon at the same [mIconSize] square, so the selection highlight is a uniform box whose width
+     * equals its height for all items on the desktop and never extends into (overlaps) a
+     * neighbor's cells. The label is intentionally excluded because its width varies with the text
+     * length.
      */
     public RectF getSelectionHighlightBounds() {
-        if (mLayoutHorizontal) {
-            return new RectF(0, 0, getWidth(), getHeight());
-        }
         Rect iconBounds = new Rect();
         getIconBounds(iconBounds);
-        RectF bounds = new RectF(iconBounds);
-        Layout layout = getLayout();
-        if (layout == null || layout.getWidth() <= 0) {
-            return bounds;
-        }
-        // The label is centered below the icon.
-        float centerX = getWidth() / 2f;
-        float halfLabelWidth = layout.getWidth() / 2f;
-        bounds.left = Math.min(bounds.left, centerX - halfLabelWidth);
-        bounds.right = Math.max(bounds.right, centerX + halfLabelWidth);
-        bounds.bottom = iconBounds.bottom + getCompoundDrawablePadding() + layout.getHeight();
-        return bounds;
+        return new RectF(iconBounds);
     }
 
     /**
