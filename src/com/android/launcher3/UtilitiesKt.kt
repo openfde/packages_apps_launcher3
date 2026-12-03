@@ -228,17 +228,18 @@ object UtilitiesKt {
     fun drawWorkspaceItemSelectionHighlight(canvas: Canvas, view: View) {
         // Take the complementary color of the wallpaper primary color, so the selection box always
         // clashes with (撞色) and stands out from the desktop wallpaper.
-        val selectionColor = getWallpaperComplementColor(view.context)
+        val selectionColor = R.color.light_grep;//getWallpaperComplementColor(view.context)
 
         val backgroundPaint =
             Paint().apply {
-                color = ColorUtils.setAlphaComponent(selectionColor, (255 * 0.35f).toInt())
+                color = ColorUtils.setAlphaComponent(selectionColor, (255 * 0.2f).toInt())
                 style = Paint.Style.FILL
                 isAntiAlias = true
             }
 
-        // Highlight only the content of the item (the icon and its label) so that the item appears
-        // centered inside the highlight, instead of using the whole cell sized view.
+        // Highlight only the content of the item (icon plus label area) so the item appears
+        // centered inside a uniform box shared by every desktop item; long labels do not widen it,
+        // so adjacent icons never overlap. The whole cell sized view is not used.
         val backgroundRect =
             when (view) {
                 is BubbleTextView -> view.selectionHighlightBounds
@@ -249,20 +250,25 @@ object UtilitiesKt {
         val padding = HIGHLIGHT_PADDING_DP * view.resources.displayMetrics.density
         backgroundRect.inset(-padding, -padding)
 
+        // Corner radius adapts to the rectangle: each axis is capped by half of the corresponding
+        // side, so the highlight keeps consistent rounding whether the box is square or is a
+        // wider/taller rectangle (width and height need not be equal). Padding stays uniform.
+        val radiusX = minOf(HIGHLIGHT_CORNER_RADIUS, backgroundRect.width() / 2f)
+        val radiusY = minOf(HIGHLIGHT_CORNER_RADIUS, backgroundRect.height() / 2f)
         canvas.drawRoundRect(
             backgroundRect,
-            HIGHLIGHT_CORNER_RADIUS,
-            HIGHLIGHT_CORNER_RADIUS,
+            radiusX,
+            radiusY,
             backgroundPaint,
         )
 
-        val outlinePaint =
-            Paint().apply {
-                color = selectionColor
-                style = Paint.Style.STROKE
-                strokeWidth = 2f
-                isAntiAlias = true
-            }
+        // val outlinePaint =
+        //     Paint().apply {
+        //         color = selectionColor
+        //         style = Paint.Style.STROKE
+        //         strokeWidth = 2f
+        //         isAntiAlias = true
+        //     }
         // canvas.drawRoundRect(
         //     backgroundRect,
         //     HIGHLIGHT_CORNER_RADIUS,

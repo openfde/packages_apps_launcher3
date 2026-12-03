@@ -105,10 +105,10 @@ class NewOptionsPopupWindow(contentView: View, width: Int, height: Int,val launc
         contentView.findViewById<TextView>(R.id.text_refresh)?.setOnHoverListener { v :View, event: MotionEvent ->
             when (event.action) {
                 MotionEvent.ACTION_HOVER_ENTER -> {
-                    true
+                    false
                 }
                 MotionEvent.ACTION_HOVER_EXIT -> {
-                    true
+                    false
                 }
                 else -> false
             }
@@ -123,12 +123,11 @@ class NewOptionsPopupWindow(contentView: View, width: Int, height: Int,val launc
                 MotionEvent.ACTION_HOVER_ENTER -> {
                     // 鼠标悬停进入
                     showPopupWindow(R.array.theme_options,v)
-                    true
+                    false
                 }
                 MotionEvent.ACTION_HOVER_EXIT -> {
                     // 鼠标悬停离开
-                   
-                    true
+                    false
                 }
                 else -> false
             }
@@ -143,14 +142,14 @@ class NewOptionsPopupWindow(contentView: View, width: Int, height: Int,val launc
                 MotionEvent.ACTION_HOVER_ENTER -> {
                     // 鼠标悬停进入
                     showPopupWindow(R.array.file_options,v)
-                    true
+                    false
                 }
                 MotionEvent.ACTION_HOVER_EXIT -> {
                     // 鼠标悬停离开
                     // if (popupChildWindow != null && popupChildWindow!!.isShowing) {
                     //     popupChildWindow!!.dismiss()
                     // }
-                    true
+                    false
                 }
                 else -> false
             }
@@ -164,14 +163,14 @@ class NewOptionsPopupWindow(contentView: View, width: Int, height: Int,val launc
                 MotionEvent.ACTION_HOVER_ENTER -> {
                     // 鼠标悬停进入
                     showPopupWindow(R.array.sort_options,v)
-                    true
+                    false
                 }
                 MotionEvent.ACTION_HOVER_EXIT -> {
                     // 鼠标悬停离开
                     // if (popupChildWindow != null && popupChildWindow!!.isShowing) {
                     //     popupChildWindow!!.dismiss()
                     // }
-                    true
+                    false
                 }
                 else -> false
             }

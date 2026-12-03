@@ -288,4 +288,5 @@
     <color name="desktop_menu_text_disabled">#8C8C8C</color>
     <color name="white">#FFFFFF</color>
     <color name="black">#000000</color>
+    <color name="light_grep">#A4A9B2</color>
 </resources>

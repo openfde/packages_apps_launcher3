@@ -50,7 +50,6 @@ import com.android.launcher3.views.ActivityContext
 import java.util.function.Predicate
 import kotlin.math.ceil
 import kotlin.math.max
-import kotlin.math.min
 
 /**
  * A [android.widget.FrameLayout] used to represent an app pair icon on the workspace. <br></br> The
@@ -203,8 +202,9 @@ class AppPairIcon :
     }
 
     /**
-     * Bounds, relative to this view, of the app pair graphic and its label. Used to draw the
-     * selection highlight tightly around the item, instead of around the whole (cell sized) view.
+     * Bounds, relative to this view, of the app pair graphic plus the title below it. The width
+     * stays at the graphic width, independent of the title length, so the highlight never overlaps
+     * a neighbor; the height covers the graphic and the title below it.
      */
     val selectionHighlightBounds: RectF
         get() {
@@ -215,8 +215,6 @@ class AppPairIcon :
                     iconDrawableArea.right.toFloat(),
                     iconDrawableArea.bottom.toFloat(),
                 )
-            bounds.left = min(bounds.left, titleTextView.left.toFloat())
-            bounds.right = max(bounds.right, titleTextView.right.toFloat())
             bounds.bottom = max(bounds.bottom, titleTextView.bottom.toFloat())
             return bounds
         }

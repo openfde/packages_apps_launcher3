@@ -1233,6 +1233,29 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
         return mimeType;
     }
 
+    /**
+     * Resolves the actual on-disk file of a desktop item (ITEM_TYPE_DOCUMENT / desktop icon) by its
+     * display name. Tries the different desktop paths used across this fork so the same file can be
+     * found regardless of where DocumentsUI keeps it.
+     */
+    public static File resolveDesktopFile(String fileName) {
+        if (fileName == null || fileName.isEmpty()) {
+            return null;
+        }
+        String[] dirs = new String[]{
+                getAllDesktopPath(),
+                getRootDesktopDir(),
+                PATH_ID_DESKTOP,
+        };
+        for (String dir : dirs) {
+            File f = new File(dir, fileName);
+            if (f.exists() && f.isFile()) {
+                return f;
+            }
+        }
+        return null;
+    }
+
     public static String getLinuxPrefixPath(){
         return "/volumes"+"/"+FileUtils.getLinuxUUID();
     }

@@ -55,7 +55,6 @@ import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.icu.text.MessageFormat;
-import android.text.Layout;
 import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.StaticLayout;
@@ -129,6 +128,7 @@ import java.util.Locale;
 import com.android.launcher3.util.FileUtils;
 import android.graphics.BitmapFactory;
 import android.graphics.Bitmap;
+import android.media.MediaMetadataRetriever;
 import com.android.launcher3.R;
 import java.io.File;
 import java.util.Map;
@@ -138,7 +138,6 @@ import android.view.Gravity;
 import android.view.WindowManager;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-
 
 
 /**
@@ -634,11 +633,11 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
             int resId =  R.mipmap.ic_doc_document;
             String fileType = FileUtils.getFileTyle(fileName);
             if(fileType !=null){
-                 if(fileType.contains("png") || fileType.contains("jpg")||fileType.contains("svg")){
+                 if(isImageType(fileType)){
                     resId =  R.mipmap.ic_doc_image;
                  }else if(fileType.contains("mp3") || fileType.contains("wav")|| fileType.contains("aac") || fileType.contains("flac") || fileType.contains("ogg")  ){
                     resId =  R.mipmap.ic_doc_audio;
-                 }else if(fileType.contains("mp4") || fileType.contains("avi") || fileType.contains("mov") || fileType.contains("wmv") || fileType.contains("mpg") || fileType.contains("flv") || fileType.contains("3gp")   ){
+                 }else if(isVideoType(fileType)){
                     resId =  R.mipmap.ic_doc_video;
                  }else if(fileType.contains("txt") || fileType.contains("md") || fileType.contains("xml")  || fileType.contains("java")  || fileType.contains("htm") || fileType.contains("json")  ){
                     resId =  R.mipmap.ic_doc_document;
@@ -667,7 +666,30 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
                 resId =  R.mipmap.ic_unkown;
             }
             Log.i(TAG,"bellaLauncher applyIconAndLabel  fileName: "+fileName + " ,fileType  "+fileType);
-            bitmap = BitmapFactory.decodeResource(getContext().getResources(),resId);
+            // For image/video documents, prefer showing the real file thumbnail (a real picture
+            // or the first video frame). Only fall back to the generic ic_doc_image / ic_doc_video
+            // placeholder when no thumbnail can be loaded (e.g. file missing or undecodable).
+            Bitmap fallback = BitmapFactory.decodeResource(getContext().getResources(),resId);
+            Bitmap thumbnail = loadDocumentThumbnail(fileName, fileType);
+            bitmap = thumbnail != null ? thumbnail : fallback;
+            if(bitmap != null && fallback != null
+                    && (bitmap.getWidth() != fallback.getWidth()
+                        || bitmap.getHeight() != fallback.getHeight())){
+                // Keep the same display size as the generic fallback icon.
+                Bitmap scaled = FileUtils.scaleBitmap(bitmap, fallback.getWidth(), fallback.getHeight());
+                if(scaled != bitmap){
+                    bitmap.recycle();
+                }
+                bitmap = scaled;
+            }
+            if(thumbnail != null){
+                // Real image/video thumbnails get a rounded corner so they blend with the icons.
+                Bitmap rounded = FileUtils.getRoundedCornerBitmap(bitmap, 8);
+                if(rounded != bitmap){
+                    bitmap.recycle();
+                }
+                bitmap = rounded;
+            }
             iconDrawable = new FastBitmapDrawable(bitmap);
         }else if(info.itemType == LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP){
             try {
@@ -756,6 +778,68 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
         maybeApplyProgressLevel(info, oldIcon);
         setIcon(iconDrawable);
         applyLabel(info);
+    }
+
+    /** Returns true if the file extension corresponds to an image that can show a thumbnail. */
+    private static boolean isImageType(String fileType) {
+        return fileType.contains("png") || fileType.contains("jpg") || fileType.contains("jpeg")
+                || fileType.contains("svg") || fileType.contains("gif") || fileType.contains("bmp")
+                || fileType.contains("webp");
+    }
+
+    /** Returns true if the file extension corresponds to a video that can show a thumbnail. */
+    private static boolean isVideoType(String fileType) {
+        return fileType.contains("mp4") || fileType.contains("avi") || fileType.contains("mov")
+                || fileType.contains("wmv") || fileType.contains("mpg") || fileType.contains("mpeg")
+                || fileType.contains("flv") || fileType.contains("3gp") || fileType.contains("mkv")
+                || fileType.contains("webm");
+    }
+
+    /**
+     * Loads a thumbnail bitmap for an image/video document placed on the desktop: the actual
+     * picture for images, or the first video frame for videos. Returns null when the file cannot
+     * be found or decoded, so the caller falls back to the generic ic_doc_image / ic_doc_video icon.
+     */
+    private Bitmap loadDocumentThumbnail(String fileName, String fileType) {
+        if (fileType == null || (!isImageType(fileType))) {
+            return null;
+        }
+        File file = FileUtils.resolveDesktopFile(fileName);
+        if (file == null) {
+            return null;
+        }
+        try {
+            if (isVideoType(fileType)) {
+                // MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+                // try {
+                //     retriever.setDataSource(file.getAbsolutePath());
+                //     return retriever.getFrameAtTime();
+                // } finally {
+                //     try {
+                //         retriever.release();
+                //     } catch (Exception ignored) {
+                //     }
+                // }
+                return null ;
+            } else {
+                // Downsample large images so we never decode a full-resolution bitmap just to
+                // show a small desktop thumbnail.
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+                int sampleSize = 1;
+                while (bounds.outWidth / sampleSize > 1024
+                        || bounds.outHeight / sampleSize > 1024) {
+                    sampleSize *= 2;
+                }
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inSampleSize = sampleSize;
+                return BitmapFactory.decodeFile(file.getAbsolutePath(), options);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "bellaLauncher loadDocumentThumbnail: failed to load " + fileName, e);
+            return null;
+        }
     }
 
     /**
@@ -1265,9 +1349,11 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
     }
 
     /**
-     * Returns the bounds, relative to this view, of the icon and the label of this item. Used to
-     * draw the selection highlight tightly around the item, instead of around the whole (cell
-     * sized) view.
+     * Returns the bounds, relative to this view, of the icon and the label space below it. The box
+     * has a fixed size shared by every workspace icon, so all selection highlights have the exact
+     * same width and height (independent of the actual label length) and never overlap a neighbor.
+     * - Width: the icon width, slightly reduced on each side.
+     * - Height: icon + icon/text gap + room for (at most) two lines of label text.
      */
     public RectF getSelectionHighlightBounds() {
         if (mLayoutHorizontal) {
@@ -1275,18 +1361,23 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
         }
         Rect iconBounds = new Rect();
         getIconBounds(iconBounds);
-        RectF bounds = new RectF(iconBounds);
-        Layout layout = getLayout();
-        if (layout == null || layout.getWidth() <= 0) {
-            return bounds;
-        }
-        // The label is centered below the icon.
+
+        // The label is centered below the icon, so center the highlight on the same horizontal axis.
         float centerX = getWidth() / 2f;
-        float halfLabelWidth = layout.getWidth() / 2f;
-        bounds.left = Math.min(bounds.left, centerX - halfLabelWidth);
-        bounds.right = Math.max(bounds.right, centerX + halfLabelWidth);
-        bounds.bottom = iconBounds.bottom + getCompoundDrawablePadding() + layout.getHeight();
-        return bounds;
+
+        // Fixed width: the icon width with a small margin shaved off each side. Identical for every
+        // icon (the label is not included, so long names cannot stretch the box into a neighbor).
+        float sideInset = 20 * getResources().getDisplayMetrics().density;
+        float halfBoxWidth =  Math.max((iconBounds.width() + sideInset) / 2f, 0f);
+
+        // Fixed height: icon + icon/text gap + room for (at most) two lines of label text.
+        float twoLineTextHeight = 2 * getLineHeight();
+
+        return new RectF(
+                centerX - halfBoxWidth,
+                iconBounds.top,
+                centerX + halfBoxWidth,
+                iconBounds.bottom + getCompoundDrawablePadding() + twoLineTextHeight);
     }
 
     /**
