@@ -138,7 +138,6 @@ import android.view.Gravity;
 import android.view.WindowManager;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.text.Layout;
 
 
 /**
@@ -1350,11 +1349,11 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
     }
 
     /**
-     * Returns the bounds, relative to this view, of the icon of this item. Every item draws its
-     * icon at the same [mIconSize] square, so the selection highlight is a uniform box whose width
-     * equals its height for all items on the desktop and never extends into (overlaps) a
-     * neighbor's cells. The label is intentionally excluded because its width varies with the text
-     * length.
+     * Returns the bounds, relative to this view, of the icon and the label space below it. The box
+     * has a fixed size shared by every workspace icon, so all selection highlights have the exact
+     * same width and height (independent of the actual label length) and never overlap a neighbor.
+     * - Width: the icon width, slightly reduced on each side.
+     * - Height: icon + icon/text gap + room for (at most) two lines of label text.
      */
     public RectF getSelectionHighlightBounds() {
         if (mLayoutHorizontal) {
@@ -1362,18 +1361,23 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
         }
         Rect iconBounds = new Rect();
         getIconBounds(iconBounds);
-        RectF bounds = new RectF(iconBounds);
-        Layout layout = getLayout();
-        if (layout == null || layout.getWidth() <= 0) {
-            return bounds;
-        }
-        // The label is centered below the icon.
+
+        // The label is centered below the icon, so center the highlight on the same horizontal axis.
         float centerX = getWidth() / 2f;
-        float halfLabelWidth = layout.getWidth() / 2f;
-        bounds.left = Math.min(bounds.left, centerX - halfLabelWidth)+6;
-        bounds.right = Math.max(bounds.right, centerX + halfLabelWidth)-6;
-        bounds.bottom = iconBounds.bottom + getCompoundDrawablePadding() + layout.getHeight();
-        return bounds;
+
+        // Fixed width: the icon width with a small margin shaved off each side. Identical for every
+        // icon (the label is not included, so long names cannot stretch the box into a neighbor).
+        float sideInset = 20 * getResources().getDisplayMetrics().density;
+        float halfBoxWidth =  Math.max((iconBounds.width() + sideInset) / 2f, 0f);
+
+        // Fixed height: icon + icon/text gap + room for (at most) two lines of label text.
+        float twoLineTextHeight = 2 * getLineHeight();
+
+        return new RectF(
+                centerX - halfBoxWidth,
+                iconBounds.top,
+                centerX + halfBoxWidth,
+                iconBounds.bottom + getCompoundDrawablePadding() + twoLineTextHeight);
     }
 
     /**

@@ -237,9 +237,9 @@ object UtilitiesKt {
                 isAntiAlias = true
             }
 
-        // Highlight only the icon of the item: every desktop item draws its graphic in the same
-        // uniform square, so all highlights share an identical width and height and adjacent
-        // icons never overlap. The whole cell sized view is intentionally not used.
+        // Highlight only the content of the item (icon plus label area) so the item appears
+        // centered inside a uniform box shared by every desktop item; long labels do not widen it,
+        // so adjacent icons never overlap. The whole cell sized view is not used.
         val backgroundRect =
             when (view) {
                 is BubbleTextView -> view.selectionHighlightBounds
@@ -257,8 +257,8 @@ object UtilitiesKt {
         val radiusY = minOf(HIGHLIGHT_CORNER_RADIUS, backgroundRect.height() / 2f)
         canvas.drawRoundRect(
             backgroundRect,
-            HIGHLIGHT_CORNER_RADIUS,
-            HIGHLIGHT_CORNER_RADIUS,
+            radiusX,
+            radiusY,
             backgroundPaint,
         )
 

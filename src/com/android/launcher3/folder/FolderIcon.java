@@ -264,8 +264,9 @@ public class FolderIcon extends FrameLayout implements FloatingIconViewCompanion
     }
 
     /**
-     * Returns the bounds, relative to this view, of the folder icon and its label. Used to draw the
-     * selection highlight tightly around the item, instead of around the whole (cell sized) view.
+     * Returns the bounds, relative to this view, of the folder icon and the folder name below it.
+     * The width stays at the (uniform) folder-icon width, independent of the name length, so the
+     * highlight never overlaps a neighbor; the height covers the icon and the name below it.
      */
     public RectF getSelectionHighlightBounds() {
         Rect iconBounds = new Rect();
@@ -277,8 +278,6 @@ public class FolderIcon extends FrameLayout implements FloatingIconViewCompanion
         }
         RectF bounds = new RectF(iconBounds);
         if (mFolderName != null) {
-            bounds.left = Math.min(bounds.left, mFolderName.getLeft());
-            bounds.right = Math.max(bounds.right, mFolderName.getRight());
             bounds.bottom = Math.max(bounds.bottom, mFolderName.getBottom());
         }
         return bounds;
