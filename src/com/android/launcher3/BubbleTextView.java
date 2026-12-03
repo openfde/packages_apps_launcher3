@@ -806,21 +806,7 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
         if (fileType == null || (!isImageType(fileType) && !isVideoType(fileType))) {
             return null;
         }
-        // Resolve the real on-disk desktop path (same files enumerated by getAllDesktopFiles()),
-        // keeping a couple of legacy candidates as fallbacks.
-        String[] candidateDirs = new String[] {
-                FileUtils.getAllDesktopPath(),
-                FileUtils.getRootDesktopDir(),
-                FileUtils.PATH_ID_DESKTOP,
-        };
-        File file = null;
-        for (String dir : candidateDirs) {
-            File f = new File(dir, fileName);
-            if (f.exists() && f.isFile()) {
-                file = f;
-                break;
-            }
-        }
+        File file = FileUtils.resolveDesktopFile(fileName);
         if (file == null) {
             return null;
         }

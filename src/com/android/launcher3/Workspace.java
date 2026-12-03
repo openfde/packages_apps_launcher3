@@ -29,6 +29,7 @@ import static com.android.launcher3.LauncherSettings.Favorites.CONTAINER_DESKTOP
 import static com.android.launcher3.LauncherSettings.Favorites.CONTAINER_HOTSEAT;
 import static com.android.launcher3.LauncherSettings.Favorites.CONTAINER_HOTSEAT_PREDICTION;
 import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_APPWIDGET;
+import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_DOCUMENT;
 import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_FILE_SYSTEM_FILE;
 import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_FILE_SYSTEM_FOLDER;
 import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_SYSTEM_DRAG;
@@ -95,6 +96,7 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
+import androidx.core.content.FileProvider;
 import androidx.core.view.ViewCompat;
 
 import com.android.app.animation.Interpolators;
@@ -154,6 +156,7 @@ import com.android.launcher3.touch.ItemLongClickListener;
 import com.android.launcher3.touch.WorkspaceTouchListener;
 import com.android.launcher3.util.EdgeEffectCompat;
 import com.android.launcher3.util.Executors;
+import com.android.launcher3.util.FileUtils;
 import com.android.launcher3.util.IntArray;
 import com.android.launcher3.util.IntSet;
 import com.android.launcher3.util.IntSparseArrayMap;
@@ -170,11 +173,13 @@ import com.android.launcher3.widget.NavigableAppWidgetHostView;
 import com.android.launcher3.widget.PendingAddShortcutInfo;
 import com.android.launcher3.widget.PendingAddWidgetInfo;
 import com.android.launcher3.widget.util.WidgetSizeHandler;
+import com.android.quickstep.util.ImageActionUtils;
 import com.android.systemui.plugins.shared.LauncherOverlayManager.LauncherOverlayCallbacks;
 import com.android.systemui.plugins.shared.LauncherOverlayManager.LauncherOverlayTouchProxy;
 
 import com.google.android.msdl.data.model.MSDLToken;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -1934,6 +1939,13 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
     // drag. Returns null otherwise.
     @Nullable
     private ClipData getClipDataForSystemDrag(ItemInfo item) {
+        // Desktop document items (openfde fork) always go through the system drag so the underlying
+        // file can be shared to other apps (e.g. long-press the desktop icon and drag it into a
+        // WeChat/QQ chat window to send the file), regardless of the AOSP feature flag state.
+        if (item.itemType == ITEM_TYPE_DOCUMENT) {
+            return getClipDataForDesktopDocument(item);
+        }
+
         if (!enableSystemDragToOtherApps()) {
             return null;
         }
@@ -1966,6 +1978,52 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
         intent.putExtra(BaseItemDragListener.EXTRA_WRAPPED_ITEM_INFO, wrappedItem);
 
         return new ClipData(clipDescription, new ClipData.Item(intent));
+    }
+
+    /**
+     * Builds the ClipData for a desktop document (ITEM_TYPE_DOCUMENT) drag. The underlying file is
+     * exposed through the launcher's own {@link FileProvider} (same authority used by
+     * {@link com.android.launcher3.Launcher#openFile(String)} to open desktop files in other apps),
+     * so any receiving app (e.g. WeChat/QQ chat windows) can read the file with the URI permission
+     * granted by {@link View#DRAG_FLAG_GLOBAL_URI_READ} on drop.
+     */
+    @Nullable
+    private ClipData getClipDataForDesktopDocument(ItemInfo item) {
+        try {
+            File file = FileUtils.resolveDesktopFile(item.title == null ? "" : item.title.toString());
+            if (file == null || !file.isFile()) {
+                return null;
+            }
+            Uri uri = FileProvider.getUriForFile(mLauncher, ImageActionUtils.AUTHORITY, file);
+            return new ClipData(
+                    /* label= */ "",
+                    getDocumentDragMimeTypes(FileUtils.getMimeType(file)),
+                    new ClipData.Item(uri));
+        } catch (Exception e) {
+            Log.e(TAG, "getClipDataForDesktopDocument: failed for " + item, e);
+            return null;
+        }
+    }
+
+    /**
+     * Picks the ClipDescription MIME types for a dragged desktop file.
+     *
+     * <p>Image/video/audio keep their real type so chat apps show the proper attachment. Every
+     * other file (including {@code text/*} and extensions with no known type) is additionally
+     * exposed as a generic file ({@code application/octet-stream}). This matters because chat apps
+     * (WeChat/QQ) treat a {@code text/plain} drop as inline text to paste instead of a file
+     * transfer, which otherwise makes .txt and similar files impossible to send; a generic file
+     * MIME ensures the file is sent as an attachment.
+     */
+    private static String[] getDocumentDragMimeTypes(@Nullable String mimeType) {
+        if (mimeType == null) {
+            return new String[]{"application/octet-stream"};
+        }
+        if (mimeType.startsWith("image/") || mimeType.startsWith("video/")
+                || mimeType.startsWith("audio/")) {
+            return new String[]{mimeType};
+        }
+        return new String[]{"application/octet-stream", mimeType};
     }
 
     /**
@@ -2057,13 +2115,18 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
         // TODO(458058227): Move this entire code block to [DragController].
         final ClipData systemDragClipData = getClipDataForSystemDrag(dragObject);
         if (systemDragClipData != null) {
+            boolean isSharedFile = HomeScreenFilesUtilsKt.isFileSystemItem(dragObject)
+                    || dragObject.itemType == ITEM_TYPE_DOCUMENT;
+            int extraDragFlags = isSharedFile
+                    ? DRAG_FLAG_GLOBAL | DRAG_FLAG_GLOBAL_URI_READ
+                            // Only the AOSP home-screen-files feature also grants write access here.
+                            | (HomeScreenFilesUtilsKt.isFileSystemItem(dragObject)
+                                    ? DRAG_FLAG_GLOBAL_URI_WRITE : 0)
+                    : DRAG_FLAG_GLOBAL_SAME_APPLICATION;
             dv = mLauncher.getActivityComponent().getSystemDragController().startDrag(
                     new SystemDragParams(
                             systemDragClipData,
-                            HomeScreenFilesUtilsKt.isFileSystemItem(dragObject)
-                                    ? DRAG_FLAG_GLOBAL | DRAG_FLAG_GLOBAL_URI_READ
-                                            | DRAG_FLAG_GLOBAL_URI_WRITE
-                                    : DRAG_FLAG_GLOBAL_SAME_APPLICATION,
+                            extraDragFlags,
                             /*closeAllOpenViews=*/ false,
                             requireNonNull(drawable),
                             dragObject,

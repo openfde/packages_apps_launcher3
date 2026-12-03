@@ -228,11 +228,11 @@ object UtilitiesKt {
     fun drawWorkspaceItemSelectionHighlight(canvas: Canvas, view: View) {
         // Take the complementary color of the wallpaper primary color, so the selection box always
         // clashes with (撞色) and stands out from the desktop wallpaper.
-        val selectionColor = getWallpaperComplementColor(view.context)
+        val selectionColor = R.color.light_grep;//getWallpaperComplementColor(view.context)
 
         val backgroundPaint =
             Paint().apply {
-                color = ColorUtils.setAlphaComponent(selectionColor, (255 * 0.35f).toInt())
+                color = ColorUtils.setAlphaComponent(selectionColor, (255 * 0.2f).toInt())
                 style = Paint.Style.FILL
                 isAntiAlias = true
             }
