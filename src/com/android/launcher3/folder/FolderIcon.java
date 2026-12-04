@@ -16,6 +16,7 @@
 
 package com.android.launcher3.folder;
 
+import static com.android.launcher3.UtilitiesKt.drawWorkspaceItemHoverHighlight;
 import static com.android.launcher3.UtilitiesKt.drawWorkspaceItemSelectionHighlight;
 import static com.android.launcher3.folder.ClippedFolderIconLayoutRule.ICON_OVERLAP_FACTOR;
 import static com.android.launcher3.folder.ClippedFolderIconLayoutRule.MAX_NUM_ITEMS_IN_PREVIEW;
@@ -631,9 +632,13 @@ public class FolderIcon extends FrameLayout implements FloatingIconViewCompanion
     @Override
     protected void dispatchDraw(Canvas canvas) {
         // Draw selection/focus highlight before super.dispatchDraw() so that it appears behind the
-        // title text. The Tab-key focus uses the same highlight as the mouse selection.
+        // title text. The Tab-key focus uses the same highlight as the mouse selection. While just
+        // hovered (and not selected/focused), draw the hover highlight in its own color instead, and
+        // the icon no longer grows on hover.
         if (isSelected() || isFocused()) {
             drawWorkspaceItemSelectionHighlight(canvas, this);
+        } else if (isHovered()) {
+            drawWorkspaceItemHoverHighlight(canvas, this);
         }
         super.dispatchDraw(canvas);
 
@@ -840,7 +845,9 @@ public class FolderIcon extends FrameLayout implements FloatingIconViewCompanion
     @Override
     public void onHoverChanged(boolean hovered) {
         super.onHoverChanged(hovered);
-        mBackground.setHovered(hovered);
+        // The folder icon no longer grows while the pointer is over it; the hover highlight is
+        // drawn in dispatchDraw instead. Nothing else to do here besides a redraw.
+        invalidate();
     }
 
     @NonNull

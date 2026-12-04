@@ -292,4 +292,8 @@
     <color name="white">#FFFFFF</color>
     <color name="black">#000000</color>
     <color name="light_grep">#3337B0E6</color>
+    <!-- Mouse hover highlight for desktop icons (same box as the selection but this blue hue).
+         Previously #1060C7F4 (only 6% alpha) was almost invisible, so the alpha was raised to ~30%
+         to make the hover clearly visible against the wallpaper. -->
+    <color name="light_hover_grep">#1F37B0E6</color>
 </resources>
