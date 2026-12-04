@@ -25,7 +25,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewParent
 import androidx.annotation.ColorInt
-import androidx.core.graphics.ColorUtils
 import com.android.launcher3.LauncherSettings.Favorites
 import com.android.launcher3.apppairs.AppPairIcon
 import com.android.launcher3.folder.FolderIcon
@@ -226,13 +225,13 @@ object UtilitiesKt {
      */
     @JvmStatic
     fun drawWorkspaceItemSelectionHighlight(canvas: Canvas, view: View) {
-        // Take the complementary color of the wallpaper primary color, so the selection box always
-        // clashes with (撞色) and stands out from the desktop wallpaper.
-        val selectionColor = R.color.light_grep;//getWallpaperComplementColor(view.context)
+        // Use the fixed fill color (light_grep = #33A4A9B2) for the selection highlight instead of a
+        // wallpaper-derived color, so the box looks the same on every wallpaper.
+        val selectionColor = view.context.getColor(R.color.light_grep)
 
         val backgroundPaint =
             Paint().apply {
-                color = ColorUtils.setAlphaComponent(selectionColor, (255 * 0.2f).toInt())
+                color = selectionColor
                 style = Paint.Style.FILL
                 isAntiAlias = true
             }

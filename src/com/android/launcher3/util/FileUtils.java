@@ -664,6 +664,28 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
         return output;
     }
 
+    /**
+     * Returns a square bitmap of the given size containing the source scaled to fit while preserving
+     * its original width/height aspect ratio (any leftover space is transparent). Used to show
+     * document image/video thumbnails at their real proportions inside the uniform square icon box.
+     */
+    public static Bitmap fitToSquare(Bitmap source, int size) {
+        if (source == null || size <= 0) {
+            return null;
+        }
+        Bitmap result = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(result);
+        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        float scale = Math.min(size / (float) source.getWidth(), size / (float) source.getHeight());
+        float width = source.getWidth() * scale;
+        float height = source.getHeight() * scale;
+        float left = (size - width) / 2f;
+        float top = (size - height) / 2f;
+        RectF dst = new RectF(left, top, left + width, top + height);
+        canvas.drawBitmap(source, null, dst, paint);
+        return result;
+    }
+
    
 
     private static List<ApplicationInfo> getAllApp(Context context) {

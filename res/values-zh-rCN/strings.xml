@@ -295,7 +295,8 @@
     <string name="desktop_delete">"删除"</string>
     <string name="desktop_cancel">"取消"</string>
     <string name="desktop_delete_selected_menu">"删除选中项"</string>
-    <string name="desktop_delete_selected_tips">"确定删除选中的 %1$d 项？"</string>
+    <string name="desktop_delete_selected_menu_count">"删除 %1$d 项"</string>
+    <string name="desktop_delete_selected_tips">"是否删除选中的 %1$d 项？"</string>
     <string name="desktop_ok">"确定"</string>
     <string name="desktop_rename">"重命名"</string>
 
