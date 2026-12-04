@@ -2962,10 +2962,17 @@ public class Launcher extends StatefulActivity<LauncherState>
             // the whole set that was actually selected or only the clicked file gets deleted.
             final List<View> selectedAtMenuBuild =
                     new ArrayList<>(getWorkspace().getSelectedWorkspaceViews());
-            shortcuts = Stream.concat(shortcuts, Stream.of(
-                    (SystemShortcut.Factory<ActivityContext>) (activity, i, originalView) ->
+            // Replace the single-item "delete" entry with a count-aware "delete N items" entry so a
+            // box-selected group only ever offers deleting every selected icon (all treated as
+            // files) at once, instead of a plain "delete" that would silently remove just one file.
+            shortcuts = shortcuts.map(shortcutToReplace -> {
+                if (shortcutToReplace == APP_REMOVE) {
+                    return (SystemShortcut.Factory<ActivityContext>) (activity, i, originalView) ->
                             new SystemShortcut.AppRemoveSelected(
-                                    activity, i, originalView, selectedAtMenuBuild)));
+                                    activity, i, originalView, selectedAtMenuBuild);
+                }
+                return shortcutToReplace;
+            });
         }
         return shortcuts;
     }

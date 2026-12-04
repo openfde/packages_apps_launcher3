@@ -160,6 +160,7 @@ private constructor(
             R.layout.system_shortcut,
         )
         show()
+        applyPopupCornerRadius()
     }
 
     /**
@@ -198,6 +199,7 @@ private constructor(
             )
         }
         show()
+        applyPopupCornerRadius()
         loadAppShortcuts(itemInfo)
     }
 
@@ -369,6 +371,7 @@ private constructor(
                 break
             val v = inflateAndAdd<DeepShortcutView>(R.layout.deep_shortcut, deepShortcutContainer)
             v.layoutParams.width = containerWidth
+            setUpMenuRowHover(v)
             deepShortcuts.add(v)
         }
         updateHiddenShortcuts()
@@ -423,6 +426,7 @@ private constructor(
         }
         view.tag = info
         view.setOnClickListener(info)
+        setUpMenuRowHover(view)
         return view
     }
 

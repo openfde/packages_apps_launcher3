@@ -381,6 +381,19 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
         public void onClick(View view) {
             dismissTaskMenuView();
             Launcher launcher = Launcher.getLauncher(view.getContext());
+            // If the clicked icon is part of a live multi-selection (e.g. mouse box selection),
+            // delete the whole selected group instead of just the clicked file. Every selected
+            // icon is treated as a file, and the confirmation dialog shows how many items are
+            // about to be deleted.
+            List<View> selectedViews = launcher.getWorkspace() != null
+                    ? new ArrayList<>(launcher.getWorkspace().getSelectedWorkspaceViews())
+                    : null;
+            if (selectedViews != null && selectedViews.size() > 1
+                    && containsItem(selectedViews, mItemInfo)) {
+                new AppRemoveSelected(launcher, mItemInfo, mOriginalView, selectedViews)
+                        .onClick(view);
+                return;
+            }
             showDeleteConfirmation(launcher, mOriginalView,
                     launcher.getString(R.string.desktop_delete_tips), () -> {
                         deleteItem(launcher, mOriginalView, mItemInfo);
@@ -388,6 +401,18 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
                         launcher.bindForceWorkspace();
                     });
         }
+    }
+
+    /**
+     * Returns true if the given item is among the selected home screen views.
+     */
+    private static boolean containsItem(List<View> views, ItemInfo target) {
+        for (View itemView : views) {
+            if (itemView.getTag() instanceof ItemInfo info && info.id == target.id) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -405,11 +430,51 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
          */
         private final List<View> mSelectedViews;
 
+        /**
+         * Number of box-selected items that will actually be deleted. Every selected desktop icon
+         * is treated as a file and counted here, so the right-click menu label ("delete N items")
+         * and the confirmation dialog ("delete these N selected items?") always agree on how many
+         * items will be removed.
+         */
+        private final int mSelectedCount;
+
         public AppRemoveSelected(T target, ItemInfo itemInfo, @NonNull View originalView,
                 @NonNull List<View> selectedViews) {
             super(R.drawable.ic_remove_no_shadow, R.string.desktop_delete_selected_menu, target,
                     itemInfo, originalView);
             mSelectedViews = new ArrayList<>(selectedViews);
+            int count = 0;
+            for (View selectedView : mSelectedViews) {
+                if (selectedView.getTag() instanceof ItemInfo) {
+                    count++;
+                }
+            }
+            mSelectedCount = count;
+        }
+
+        /**
+         * Renders the visible context-menu label with the number of box-selected items, e.g.
+         * "delete 5 items", instead of the generic "delete selected".
+         */
+        @Override
+        public void setIconAndLabelFor(View iconView, TextView labelView) {
+            iconView.setBackgroundResource(getIconResId());
+            labelView.setText(labelView.getContext().getString(
+                    R.string.desktop_delete_selected_menu_count, mSelectedCount));
+        }
+
+        @Override
+        public void setIconAndContentDescriptionFor(ImageView view) {
+            view.setImageResource(getIconResId());
+            view.setContentDescription(view.getContext().getString(
+                    R.string.desktop_delete_selected_menu_count, mSelectedCount));
+        }
+
+        @Override
+        public AccessibilityNodeInfo.AccessibilityAction createAccessibilityAction(Context context) {
+            return new AccessibilityNodeInfo.AccessibilityAction(mAccessibilityActionId,
+                    context.getString(
+                            R.string.desktop_delete_selected_menu_count, mSelectedCount));
         }
 
         @Override
@@ -417,7 +482,7 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
             dismissTaskMenuView();
             Launcher launcher = Launcher.getLauncher(view.getContext());
             List<View> selected = mSelectedViews;
-            final int count = selected.size();
+            final int count = mSelectedCount;
             if (count < 2) {
                 // No real multi-selection anymore; behave like a regular single delete.
                 showDeleteConfirmation(launcher, mOriginalView,

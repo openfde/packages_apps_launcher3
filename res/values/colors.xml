@@ -283,10 +283,13 @@
     <color name="home_screen_files_folder_icon_color">@color/system_primary_light</color>
     <color name="menu_bg">#F9FAFC</color>
 
+    <!-- PopupContainer body background, matching the desktop right-click menu (@drawable/bg_desktop_menu) used by popup_layout. -->
+    <color name="popup_container_background">#D1F9FAFC</color>
+
     <!-- Desktop right-click menu -->
     <color name="desktop_menu_text_enabled">#e6000000</color>
     <color name="desktop_menu_text_disabled">#8C8C8C</color>
     <color name="white">#FFFFFF</color>
     <color name="black">#000000</color>
-    <color name="light_grep">#A4A9B2</color>
+    <color name="light_grep">#3337B0E6</color>
 </resources>

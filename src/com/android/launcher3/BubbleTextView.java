@@ -672,23 +672,22 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
             Bitmap fallback = BitmapFactory.decodeResource(getContext().getResources(),resId);
             Bitmap thumbnail = loadDocumentThumbnail(fileName, fileType);
             bitmap = thumbnail != null ? thumbnail : fallback;
-            if(bitmap != null && fallback != null
-                    && (bitmap.getWidth() != fallback.getWidth()
-                        || bitmap.getHeight() != fallback.getHeight())){
-                // Keep the same display size as the generic fallback icon.
-                Bitmap scaled = FileUtils.scaleBitmap(bitmap, fallback.getWidth(), fallback.getHeight());
-                if(scaled != bitmap){
-                    bitmap.recycle();
-                }
-                bitmap = scaled;
-            }
             if(thumbnail != null){
-                // Real image/video thumbnails get a rounded corner so they blend with the icons.
-                Bitmap rounded = FileUtils.getRoundedCornerBitmap(bitmap, 8);
-                if(rounded != bitmap){
+                // Real image/video thumbnails are shown at their original width/height ratio inside
+                // the uniform square icon box (letterboxed with transparent margins), then get a
+                // rounded corner so they blend with the other desktop icons.
+                Bitmap fitted = FileUtils.fitToSquare(bitmap, mIconSize);
+                if(fitted != null && fitted != bitmap){
                     bitmap.recycle();
+                    bitmap = fitted;
                 }
-                bitmap = rounded;
+                if(bitmap != null){
+                    Bitmap rounded = FileUtils.getRoundedCornerBitmap(bitmap, 8);
+                    if(rounded != bitmap){
+                        bitmap.recycle();
+                    }
+                    bitmap = rounded;
+                }
             }
             iconDrawable = new FastBitmapDrawable(bitmap);
         }else if(info.itemType == LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP){
@@ -827,13 +826,22 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
                 BitmapFactory.Options bounds = new BitmapFactory.Options();
                 bounds.inJustDecodeBounds = true;
                 BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+
+                int originalWidth = bounds.outWidth;
+                int originalHeight = bounds.outHeight;
+
+                // 保持原始宽高比，最大边不超过 1024
+                int maxSize = 1024;
                 int sampleSize = 1;
-                while (bounds.outWidth / sampleSize > 1024
-                        || bounds.outHeight / sampleSize > 1024) {
+
+                while (originalWidth / sampleSize > maxSize
+                        || originalHeight / sampleSize > maxSize) {
                     sampleSize *= 2;
                 }
+
                 BitmapFactory.Options options = new BitmapFactory.Options();
                 options.inSampleSize = sampleSize;
+
                 return BitmapFactory.decodeFile(file.getAbsolutePath(), options);
             }
         } catch (Exception e) {
