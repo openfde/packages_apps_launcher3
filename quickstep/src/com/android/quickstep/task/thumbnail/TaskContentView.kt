@@ -22,16 +22,12 @@ import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.os.Bundle
-import android.os.SystemClock
 import android.provider.Settings
 import android.util.AttributeSet
-import android.util.Log
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.ViewParent
 import android.view.ViewStub
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
@@ -60,9 +56,18 @@ import com.android.quickstep.util.BorderAnimator.Companion.DEFAULT_BORDER_COLOR
 import com.android.quickstep.util.BorderAnimator.Companion.createSimpleBorderAnimator
 import com.android.quickstep.util.setActivityStarterClickListener
 import com.android.quickstep.views.RecentsViewContainer
-import com.android.quickstep.views.RecentsView
 import com.android.quickstep.views.TaskHeaderView
 import com.android.wm.shell.shared.split.SplitBounds
+import android.content.ClipData
+import android.content.ClipDescription
+import android.view.DragEvent
+import android.util.Log
+import com.android.quickstep.SystemUiProxy;
+import com.android.quickstep.views.DesktopTaskView
+import com.android.quickstep.views.DesktopTaskContentView
+import com.android.quickstep.util.DesktopTask
+import com.android.quickstep.util.GroupTask
+import com.android.wm.shell.shared.desktopmode.DesktopModeTransitionSource
 
 /**
  * TaskContentView is a wrapper around the TaskHeaderView, TaskThumbnailView and Digital wellbeing
@@ -81,19 +86,6 @@ class TaskContentView @JvmOverloads constructor(context: Context, attrs: Attribu
         get() = enableRefactorDigitalWellbeingToast()
 
     private var currentTaskId: Int? = null
-
-    /** True while this window is being dragged out of its desk. */
-    private var isDragging = false
-
-    private var lastDragEndTime = 0L
-
-    /** Touch handling for the window drag: press the title bar and move, no long press. */
-    private val touchSlop by lazy { ViewConfiguration.get(context).scaledTouchSlop }
-    private var downX = 0f
-    private var downY = 0f
-    private var pressInDragHandle = false
-    private var dragging = false
-    private var dragRecentsView: RecentsView<*, *>? = null
 
 
     @Deprecated("This toast is getting replaced by the compose version taskAppTimerToastCompose")
@@ -160,112 +152,46 @@ class TaskContentView @JvmOverloads constructor(context: Context, attrs: Attribu
             hoverBorderColor =
                 it.getColor(R.styleable.TaskContentView_hoverBorderColor, DEFAULT_BORDER_COLOR)
         }
-    }
 
-    /**
-     * Whether pressing this window can start a window drag. In the desk overview every part of a
-     * window can be grabbed and moved right away: there is no long press and no dedicated title
-     * bar, both would only slow down moving windows around.
-     */
-    private fun canStartWindowDrag(): Boolean =
-        // Only the desk overview moves windows around: everywhere else the task view keeps its
-        // usual touch handling.
-        findRecentsView()?.isDeskOverviewMode == true
-
-    private fun beginWindowDrag(rawX: Float, rawY: Float) {
-        val taskId = currentTaskId ?: return
-        val recentsView = findRecentsView() ?: return
-        if (recentsView.startDeskWindowDrag(taskId, this, rawX, rawY)) {
-            dragging = true
-            dragRecentsView = recentsView
-            isDragging = true
+        setOnLongClickListener { view ->
+            view.parent?.requestDisallowInterceptTouchEvent(true)
+            val item = ClipData.Item("Drag")
+            val mimeTypes = arrayOf(ClipDescription.MIMETYPE_TEXT_PLAIN)
+            val clipData = ClipData("DragData", mimeTypes, item)
+            prepareViewForDragShadow()
+            val shadowBuilder = View.DragShadowBuilder(this)
+            this.startDragAndDrop(clipData, shadowBuilder, null, 0)
+            restoreViewAfterDragShadow()
+            true
         }
-    }
 
-    private fun finishWindowDrag(rawX: Float, rawY: Float) {
-        dragRecentsView?.finishDeskWindowDrag(rawX, rawY)
-        resetDragState()
-    }
-
-    private fun cancelWindowDrag() {
-        dragRecentsView?.cancelDeskWindowDrag()
-        resetDragState()
-    }
-
-    private fun resetDragState() {
-        dragging = false
-        dragRecentsView = null
-        isDragging = false
-        pressInDragHandle = false
-        lastDragEndTime = SystemClock.uptimeMillis()
-    }
-
-    private fun findRecentsView(): RecentsView<*, *>? {
-        var parent: ViewParent? = this.parent
-        while (parent != null) {
-            if (parent is RecentsView<*, *>) return parent
-            parent = parent.parent
-        }
-        return null
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                pressInDragHandle = canStartWindowDrag()
-                downX = event.rawX
-                downY = event.rawY
-                if (pressInDragHandle) {
-                    // The window owns the gesture, so the pager does not steal the move events.
-                    // Switching desks from the window itself is not needed: the desk strip and
-                    // Ctrl+Left/Right do that.
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                }
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (pressInDragHandle && !dragging) {
-                    val dx = event.rawX - downX
-                    val dy = event.rawY - downY
-                    if (dx * dx + dy * dy > touchSlop * touchSlop) {
-                        beginWindowDrag(event.rawX, event.rawY)
+        setOnDragListener { v, event ->
+//            Log.d(TAG, "Drag start, currentTaskId=$currentTaskId, curTouchTaskId=$curTouchTaskId,  deskId=${findDeskId()}")
+//            if (v !== this) return@setOnDragListener false
+                when (event.action) {
+                    DragEvent.ACTION_DRAG_STARTED -> {
+                        isDraging = true
+                        Log.d(TAG, "Drag start, taskId=$currentTaskId, taskId=$curTouchTaskId,  deskId=${findDeskId()}")
+                        true
                     }
+                    DragEvent.ACTION_DRAG_LOCATION -> {
+                        val loc = IntArray(2)
+                        v.getLocationInWindow(loc)
+                        sLastDragScreenX = loc[0] + event.x.toInt()
+                        sLastDragScreenY = loc[1] + event.y.toInt()
+                        true
+                    }
+                    DragEvent.ACTION_DRAG_ENDED -> {
+                        Log.d(TAG, "Drag end, currentTaskId=$currentTaskId,curTouchTaskId=$curTouchTaskId, deskId=${findDeskId()}")
+                        if(curTouchTaskId == currentTaskId){
+                            handleDragEnded()
+                        }
+                        isDraging = false
+                        true
+                    }
+                    else -> false
                 }
-                if (dragging) {
-                    dragRecentsView?.updateDeskWindowDrag(event.rawX, event.rawY)
-                    return true
-                }
-            }
-            MotionEvent.ACTION_UP -> {
-                if (dragging) {
-                    finishWindowDrag(event.rawX, event.rawY)
-                    return true
-                }
-                if (pressInDragHandle) {
-                    pressInDragHandle = false
-                    performClick()
-                    return true
-                }
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                if (dragging) {
-                    cancelWindowDrag()
-                    return true
-                }
-                pressInDragHandle = false
-            }
         }
-        return super.onTouchEvent(event)
-    }
-
-    /** True right after a drag, used to swallow the click that would otherwise launch the task. */
-    fun isDraggingRecently(): Boolean =
-        isDragging || SystemClock.uptimeMillis() - lastDragEndTime < DRAG_CLICK_SUPPRESS_MS
-
-    override fun performClick(): Boolean {
-        if (isDraggingRecently()) {
-            return false
-        }
-        return super.performClick()
     }
 
     private val focusBorderAnimator: BorderAnimator by lazy {
@@ -358,8 +284,17 @@ class TaskContentView @JvmOverloads constructor(context: Context, attrs: Attribu
     override fun onHoverEvent(event: MotionEvent): Boolean {
         if (!isHoverable) return false
         when (event.action) {
-            MotionEvent.ACTION_HOVER_ENTER -> hoverBorderVisible = true
-            MotionEvent.ACTION_HOVER_EXIT -> hoverBorderVisible = false
+            MotionEvent.ACTION_HOVER_ENTER -> {
+                if (!isDraging!!) {
+                    curTouchTaskId = currentTaskId
+                    curTouchDeskId = findDeskId();
+                }
+                Log.d(TAG, "Hover enter, taskId=$currentTaskId, deskId=${curTouchDeskId}")
+                hoverBorderVisible = true
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                hoverBorderVisible = false
+            }
         }
         return true
     }
@@ -407,6 +342,92 @@ class TaskContentView @JvmOverloads constructor(context: Context, attrs: Attribu
                     .apply { layoutResource = R.layout.task_header_view }
                     .inflate() as TaskHeaderView
         }
+    }
+
+    private fun prepareViewForDragShadow() {
+        val thumbnailView = taskThumbnailView ?: return
+        val liveTileView = thumbnailView.findViewById<View>(R.id.task_thumbnail_live_tile)
+        val snapshotView = thumbnailView.findViewById<View>(R.id.task_thumbnail)
+        if (liveTileView.visibility == VISIBLE) {
+            liveTileView.visibility = INVISIBLE
+            snapshotView.visibility = VISIBLE
+        }
+    }
+
+    private fun restoreViewAfterDragShadow() {
+        val thumbnailView = taskThumbnailView ?: return
+        val liveTileView = thumbnailView.findViewById<View>(R.id.task_thumbnail_live_tile)
+        val snapshotView = thumbnailView.findViewById<View>(R.id.task_thumbnail)
+        if (snapshotView.visibility == VISIBLE && liveTileView.visibility == INVISIBLE) {
+            snapshotView.visibility = INVISIBLE
+            liveTileView.visibility = VISIBLE
+        }
+    }
+
+    private fun handleDragEnded() {
+        val taskId = currentTaskId ?: return
+        val sourceDeskId =  curTouchDeskId ;//findDeskId() ?: return
+
+        val targetDesktopView = findDesktopTaskViewAt(sLastDragScreenX, sLastDragScreenY)
+        val targetDeskId = targetDesktopView?.deskId
+        if (targetDeskId == null || targetDeskId == sourceDeskId) {
+            Log.d(TAG, "Drag ended - no valid target desk (targetDeskId=$targetDeskId, sourceDeskId=$sourceDeskId)")
+            return
+        }
+
+        Log.d(TAG, "Moving task $taskId from desk $sourceDeskId to desk $targetDeskId")
+        SystemUiProxy.INSTANCE.get(context).moveTaskToDesk(taskId, targetDeskId)
+
+    }
+
+    private fun findDesktopTaskViewAt(screenX: Int, screenY: Int): DesktopTaskView? {
+        var view: View? = this
+        while (view != null) {
+            if (view.parent is android.view.ViewGroup) {
+                val parent = view.parent as android.view.ViewGroup
+                if (parent is com.android.quickstep.views.RecentsView<*, *>) {
+                    for (i in 0 until parent.childCount) {
+                        val child = parent.getChildAt(i)
+                        if (child is DesktopTaskView) {
+                            val location = IntArray(2)
+                            child.getLocationInWindow(location)
+                            val left = location[0]
+                            val top = location[1]
+                            val right = left + child.width
+                            val bottom = top + child.height
+                            if (screenX in left..right && screenY in top..bottom) {
+                                return child
+                            }
+                        }
+                    }
+                    break
+                }
+            }
+            view = view.parent as? View
+        }
+        return null
+    }
+
+    private fun findDeskId(): Int? {
+        var parent = parent
+        while (parent != null) {
+            if (parent is DesktopTaskView) {
+                return parent.deskId
+            }
+            parent = parent.parent
+        }
+        return null
+    }
+
+    private fun findSelectedTaskId(): GroupTask? {
+        var parent = parent
+        while (parent != null) {
+            if (parent is DesktopTaskView) {
+                return parent?.groupTask
+            }
+            parent = parent.parent
+        }
+        return null
     }
 
     private fun createTaskThumbnailView() {
@@ -627,12 +648,11 @@ class TaskContentView @JvmOverloads constructor(context: Context, attrs: Attribu
 
     companion object {
         const val TAG = "TaskContentView"
-
-        /** Window during which a click is swallowed after a window drag finished. */
-        private const val DRAG_CLICK_SUPPRESS_MS = 300L
-
-        /** Height of the drag handle when the window has no title bar of its own. */
-        private const val TITLE_BAR_FALLBACK_DP = 28f
+        private var sLastDragScreenX = 0
+        private var sLastDragScreenY = 0
+        private var curTouchTaskId: Int? = null
+        private var curTouchDeskId: Int? = null
+        private var isDraging: Boolean? = false
 
         private fun appUsageSettingsIntent(packageName: String) =
             Intent(Intent(Settings.ACTION_APP_USAGE_SETTINGS))

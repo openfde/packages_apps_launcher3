@@ -101,11 +101,11 @@ import android.os.Trace;
 import android.os.UserHandle;
 import android.text.TextUtils;
 import android.util.AttributeSet;
-import android.util.Log;
 import android.util.SparseArray;
 import android.view.Display;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AnalogClock;
@@ -230,7 +230,8 @@ import com.android.quickstep.views.OverviewActionsView;
 import com.android.quickstep.views.RecentsView;
 import com.android.quickstep.views.RecentsViewContainer;
 import com.android.quickstep.views.TaskView;
-import com.android.quickstep.views.desk.DeskOverview;
+import com.android.quickstep.views.customrecents.CustomRecentsConfig;
+import com.android.quickstep.views.customrecents.CustomRecentsRootView;
 import com.android.quickstep.window.RecentsWindowManager;
 import com.android.systemui.animation.back.FlingOnBackAnimationCallback;
 import com.android.systemui.shared.recents.model.Task;
@@ -293,6 +294,7 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
     private QuickstepTransitionManager mAppTransitionManager;
 
     private OverviewActionsView<?> mActionsView;
+    private @Nullable CustomRecentsRootView mCustomRecentsRootView;
     private SysUIConnectionTracker mSysUIConnectionTracker;
     // Can be set from taskbar ui thread, read access has to follow below pattern
     //   TaskbarInteractor it = mTaskbarInteractor;    //   if (ti != null) { ti.xxx(); }
@@ -423,6 +425,23 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
         mActionsView.updateDimension(getDeviceProfile(), overviewPanel.getLastComputedTaskSize());
         mActionsView.updateVerticalMargin(DisplayController.getNavigationMode(this));
         mActionsView.setVisibility(View.GONE);
+
+        mCustomRecentsRootView = findViewById(R.id.custom_recents_root);
+        if (mCustomRecentsRootView != null) {
+            mCustomRecentsRootView.setHostCallback(new CustomRecentsRootView.HostCallback() {
+                @Override
+                public void onCustomRecentsClosed() {
+                    if (getStateManager().getState() != NORMAL) {
+                        getStateManager().goToState(NORMAL, false);
+                    }
+                }
+
+                @Override
+                public DeviceProfile getHostDeviceProfile() {
+                    return getDeviceProfile();
+                }
+            });
+        }
 
         mAppTransitionManager = buildAppTransitionManager();
         mAppTransitionManager.registerRemoteAnimations();
@@ -708,8 +727,23 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
         mHotseatPredictionController.onItemPinnedFromContextMenu();
     }
 
+    /** Returns the custom single-screen Recents overlay view if inflated. */
+    public @Nullable CustomRecentsRootView getCustomRecentsRootView() {
+        return mCustomRecentsRootView;
+    }
+
+    /** Whether custom single-screen Recents is currently open on this Launcher. */
+    public boolean isCustomRecentsActive() {
+        return CustomRecentsConfig.ENABLED
+                && mCustomRecentsRootView != null
+                && mCustomRecentsRootView.isOverviewOpen();
+    }
+
     @Override
     public void onDestroy() {
+        if (mCustomRecentsRootView != null && mCustomRecentsRootView.isOverviewOpen()) {
+            mCustomRecentsRootView.cancelAndHide();
+        }
         unregisterReceiver(mAppOverlayReceiver);
         if (mAppTransitionManager != null) {
             mAppTransitionManager.onActivityDestroyed();
@@ -841,7 +875,40 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
                 animController -> getStateManager().setCurrentUserControlledAnimation(
                         animController)));
         list.add(new TaskViewDismissTouchController<>(this));
-        return list.toArray(new TouchController[list.size()]);
+        TouchController[] result = new TouchController[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            final TouchController delegate = list.get(i);
+            // Keep DragController untouched for normal desktop icon dragging; guard all overview
+            // and state touch controllers so they never hijack drags inside CustomRecentsRootView.
+            result[i] = (i == 0) ? delegate : new TouchController() {
+                @Override
+                public boolean onControllerInterceptTouchEvent(MotionEvent ev) {
+                    if (isCustomRecentsActive()) {
+                        return false;
+                    }
+                    return delegate.onControllerInterceptTouchEvent(ev);
+                }
+
+                @Override
+                public boolean onControllerTouchEvent(MotionEvent ev) {
+                    if (isCustomRecentsActive()) {
+                        return false;
+                    }
+                    return delegate.onControllerTouchEvent(ev);
+                }
+
+                @Override
+                public String dump() {
+                    return delegate.dump();
+                }
+
+                @Override
+                public void onTouchControllerDestroyed() {
+                    delegate.onTouchControllerDestroyed();
+                }
+            };
+        }
+        return result;
     }
 
     @Override
@@ -1001,6 +1068,9 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
 
     @Override
     protected void onStop() {
+        if (mCustomRecentsRootView != null && mCustomRecentsRootView.isOverviewOpen()) {
+            mCustomRecentsRootView.cancelAndHide();
+        }
         super.onStop();
         TaskbarInteractor ti = mTaskbarInteractor;
         if (ti != null) {
@@ -1100,41 +1170,10 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (handleDeskStripNavigationKey(event)) {
+        if (mCustomRecentsRootView != null && mCustomRecentsRootView.handleKeyEvent(event)) {
             return true;
         }
         return tryHandleBackKey(event) || super.dispatchKeyEvent(event);
-    }
-
-    /**
-     * Ctrl+Left/Right while the desk overview is open moves to the neighbouring desk strip card,
-     * exactly like clicking that card does.
-     */
-    private boolean handleDeskStripNavigationKey(KeyEvent event) {
-        int keyCode = event.getKeyCode();
-        if (keyCode != KeyEvent.KEYCODE_DPAD_LEFT && keyCode != KeyEvent.KEYCODE_DPAD_RIGHT) {
-            return false;
-        }
-        // Diagnostic: tells whether the key reaches the launcher at all. The shell registers
-        // Ctrl+Left/Right as a desktop mode key gesture, and those are consumed before the app.
-        Log.d("DeskStripNav", "key=" + keyCode + " ctrl=" + event.isCtrlPressed()
-                + " action=" + event.getAction() + " repeat=" + event.getRepeatCount());
-        if (!event.isCtrlPressed() || event.isAltPressed() || event.isMetaPressed()
-                || event.isShiftPressed()) {
-            return false;
-        }
-        RecentsView<?, ?> recentsView = getOverviewPanel();
-        if (recentsView == null || !recentsView.isDeskOverviewMode()) {
-            return false;
-        }
-        if (event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() > 0) {
-            // One press, one card: holding the key must not run through the whole strip.
-            return true;
-        }
-        int direction = keyCode == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1;
-        boolean handled = recentsView.switchToAdjacentStripCard(direction);
-        Log.d("DeskStripNav", "direction=" + direction + " handled=" + handled);
-        return true;
     }
 
     // TODO (b/267248420) Once the recents input consumer has been removed, there is no need to
@@ -1433,11 +1472,9 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
 
     @Override
     public float[] getNormalOverviewScaleAndOffset() {
-        if (DeskOverview.isEnabled()) {
-            // Desk overview shows a single desk centred on screen: full scale, and neighbouring
-            // pages pushed exactly to the screen edges so they can never peek. This is the same
-            // configuration phone gesture navigation already settles on.
-            return new float[] {1, 1};
+        if (CustomRecentsConfig.ENABLED) {
+            // Match CustomRecents single-stage layout: 1:1 scale, no adjacent cards peeking.
+            return new float[] {1f, 1f};
         }
         return DisplayController.getNavigationMode(this).hasGestures
                 ? new float[] {1, 1} : new float[] {1.1f, NO_OFFSET};

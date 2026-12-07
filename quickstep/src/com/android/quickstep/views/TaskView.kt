@@ -151,32 +151,6 @@ constructor(
     val taskContentViews: Array<TaskContentView>
         get() = taskContainers.map { it.taskContentView }.toTypedArray()
 
-    /**
-     * Insets the live tile hole of this page to [bounds], in this view's content coordinates.
-     *
-     * The hole is what makes the real window (which sits below the launcher) visible through the
-     * page, so it has to cover exactly the rect the shell places that window at.
-     */
-    fun setLiveTileBounds(bounds: Rect) {
-        for (container in taskContainers) {
-            val liveTile =
-                container.snapshotView.findViewById<View>(R.id.task_thumbnail_live_tile) ?: continue
-            val lp = liveTile.layoutParams as? FrameLayout.LayoutParams ?: continue
-            if (lp.leftMargin == bounds.left
-                && lp.topMargin == bounds.top
-                && lp.width == bounds.width()
-                && lp.height == bounds.height()
-            ) {
-                continue
-            }
-            lp.leftMargin = bounds.left
-            lp.topMargin = bounds.top
-            lp.width = bounds.width()
-            lp.height = bounds.height()
-            liveTile.layoutParams = lp
-        }
-    }
-
     val isGridTask: Boolean
         /** Returns whether the task is part of overview grid and not being focused. */
         get() = container.deviceProfile.deviceProperties.isLargeScreen && !isLargeTile
@@ -607,20 +581,6 @@ constructor(
     private var taskDismissButtonEnabled: Boolean = false
 
     /**
-     * When set the close affordance of this page is never shown. The desk overview uses it for the
-     * fullscreen window pages, which are frameless and closed from the taskbar instead.
-     */
-    var dismissButtonSuppressed: Boolean = false
-        set(value) {
-            field = value
-            if (value) {
-                taskDismissButtonEnabled = false
-                taskDismissButton?.setOnClickListener(null)
-                taskDismissButton?.alpha = 0f
-            }
-        }
-
-    /**
      * Returns a sequence of [Pair]s, where each pair contains a [IconAppChipView] and its
      * corresponding [TransformingTouchDelegate].
      */
@@ -743,19 +703,10 @@ constructor(
         return super.dispatchTouchEvent(ev)
     }
 
-    /**
-     * Whether the hover and focus borders are painted around this task view. Desk cards opt out,
-     * see [com.android.quickstep.views.DesktopTaskView].
-     */
-    protected open val drawsHoverAndFocusBorders: Boolean
-        get() = true
-
     override fun draw(canvas: Canvas) {
         // Draw border first so any child views outside of the thumbnail bounds are drawn above it.
-        if (drawsHoverAndFocusBorders) {
-            focusBorderAnimator.drawBorder(canvas)
-            hoverBorderAnimator.drawBorder(canvas)
-        }
+        focusBorderAnimator.drawBorder(canvas)
+        hoverBorderAnimator.drawBorder(canvas)
         super.draw(canvas)
     }
 
@@ -1022,12 +973,6 @@ constructor(
         }
 
     private fun setTaskDismissButtonState(state: TaskDismissButtonState) {
-        if (dismissButtonSuppressed) {
-            taskDismissButtonEnabled = false
-            taskDismissButton?.setOnClickListener(null)
-            taskDismissButton?.alpha = 0f
-            return
-        }
         when (state) {
             is TaskDismissButtonState.Enabled -> {
                 taskDismissButtonEnabled = true
