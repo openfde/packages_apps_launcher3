@@ -125,6 +125,7 @@ import android.content.Intent;
 import android.content.IntentSender;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -299,6 +300,11 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import android.graphics.Point;
 import android.app.Instrumentation;
@@ -317,6 +323,8 @@ import androidx.core.app.ActivityCompat;
 import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.os.Environment;
 import androidx.core.content.FileProvider;
 import com.android.quickstep.util.ImageActionUtils;
@@ -3267,15 +3275,17 @@ public class Launcher extends StatefulActivity<LauncherState>
     private static final String EXTERNAL_DOC_AUTHORITY = "com.android.externalstorage.documents";
 
     /**
-     * 实现桌面"粘贴"，逻辑参考 DocumentsUI IpcService#pasteFromClipboard()。
+     * 实现桌面"粘贴"。
      *
-     * DocumentsUI 在拷贝/剪切时会把文件列表以标准剪贴板形式写入系统剪贴板：
-     *   - 每条 ClipData.Item 的 uri 为 content://com.android.externalstorage.documents/document/primary:<相对路径>
-     *   - ClipDescription 的 extras 中记录了操作类型 clipper:opType（1=拷贝 / 4=剪切）
-     *    与剪切时的源父目录 clipper:srcParent。
-     * 本方法读取剪贴板后，把这些内容解析成真实本地文件，同步复制/移动到当前桌面目录：
-     *   - 拷贝(COPY)：复制到桌面，保留源文件；
-     *   - 剪切(MOVE) ：移动到桌面，源与目标在同一目录时视为无操作，移动成功并清空剪贴板；
+     * 兼容来源：
+     *   - DocumentsUI/Launcher 自身拷贝/剪切：每条 ClipData.Item 的 uri 为
+     *     content://com.android.externalstorage.documents/document/primary:<相对路径>，
+     *     extras 记录 clipper:opType（1=拷贝 / 4=剪切）与 clipper:srcParent。
+     *   - 其它应用复制的文件：file:// 或内容提供方(content://) 的 URI，均可粘贴。
+     *   - 纯文本：在桌面新建文本文件。
+     * 处理规则：
+     *   - 本地文件：拷贝(COPY)复制到桌面；剪切(MOVE)移动到桌面（同目录视为无操作，成功清空剪贴板）；
+     *   - content URI：流拷贝到桌面；
      *   - 重名时自动追加 _1/_2… 后缀，目录递归复制。
      * 全部完成后通知桌面刷新，保证粘贴结果立即可见。
      */
@@ -3310,28 +3320,41 @@ public class Launcher extends StatefulActivity<LauncherState>
             Log.d(TAG,"pasteFromClipboard clip is clip.getItemCount() "+clip.getItemCount()
                     + ",label "+label + ",opType "+opType + ",srcParent "+srcParent);
 
-            // 解析剪贴板中所有条目为真实本地文件（支持多文件），任一解析失败则跳过该项
-            List<File> srcs = new ArrayList<>();
+            // 解析剪贴板中所有条目为粘贴源（支持多文件/文本/其它应用的内容）：
+            //   - 可解析为本地文件的 URI → 文件复制/移动
+            //   - 无法映射本地路径的 content URI → 流拷贝到桌面
+            //   - 纯文本 → 在桌面新建文本文件
+            List<PasteSource> srcs = new ArrayList<>();
             for (int i = 0; i < clip.getItemCount(); i++) {
-                Uri uri = clip.getItemAt(i).getUri();
-                File src = resolveClipboardFile(uri);
-                if (src == null) {
-                    Log.w(TAG,"pasteFromClipboard: cannot resolve clipboard uri " + uri);
-                    continue;
+                ClipData.Item item = clip.getItemAt(i);
+                Uri uri = item.getUri();
+                if (uri != null) {
+                    File src = resolveClipboardFile(uri);
+                    if (src != null) {
+                        srcs.add(new PasteSource(src, null, null));
+                    } else if ("content".equals(uri.getScheme())) {
+                        // 其它应用写入的 content URI，无法直接映射本地路径时以流方式拷贝
+                        srcs.add(new PasteSource(null, uri, null));
+                    } else {
+                        Log.w(TAG,"pasteFromClipboard: cannot resolve clipboard uri " + uri);
+                    }
+                } else if (item.getText() != null) {
+                    srcs.add(new PasteSource(null, null, item.getText().toString()));
+                } else {
+                    Log.w(TAG,"pasteFromClipboard: cannot resolve clipboard item " + i);
                 }
-                srcs.add(src);
             }
             if (srcs.isEmpty()) {
-                Log.w(TAG,"pasteFromClipboard: no local file found in clipboard, ignore.");
+                Log.w(TAG,"pasteFromClipboard: no usable content found in clipboard, ignore.");
                 return;
             }
 
             final int pasteOpType = opType;
-            final List<File> pasteSrcs = srcs;
+            final List<PasteSource> pasteSrcs = srcs;
             // 复制/移动可能耗时，放到后台线程执行，完成后在 UI 线程刷新桌面
             new Thread(() -> {
                 try {
-                    pasteFilesToDesktop(pasteSrcs, pasteOpType);
+                    pasteSourcesToDesktop(pasteSrcs, pasteOpType);
                     if (pasteOpType == PASTE_OP_MOVE) {
                         // 剪切粘贴完成后清空剪贴板，避免重复粘贴已移动的文件
                         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -3340,7 +3363,7 @@ public class Launcher extends StatefulActivity<LauncherState>
                         }
                     }
                 } catch (Exception e) {
-                    Log.e(TAG,"pasteFromClipboard: local copy/move failed.", e);
+                    Log.e(TAG,"pasteFromClipboard: copy/move failed.", e);
                 } finally {
                     Log.d(TAG,"pasteFromClipboard: done, refresh desktop.");
                     runOnUiThread(() -> refreshDesktopFiles(Launcher.this));
@@ -3352,24 +3375,39 @@ public class Launcher extends StatefulActivity<LauncherState>
     }
 
     /**
-     * 把 external-storage 的 document Uri 解析为真实文件。
-     * 例如 content://com.android.externalstorage.documents/document/primary:Desktop/a.txt
-     *      -> &lt;external storage&gt;/Desktop/a.txt
-     *
-     * “primary:” 是 ExternalStorageProvider 主卷的 document id 前缀，可据此把 URI
-     * 映射为 Environment.getExternalStorageDirectory() 下的真实路径。
-     *
-     * @return 无法解析或文件不存在时返回 null。
+     * 把剪贴板条目中的 URI 解析为真实文件，兼容多种来源：
+     *   - DocumentsUI 的 external-storage 文档 URI：primary:Desktop/a.txt -> &lt;external storage&gt;/Desktop/a.txt
+     *   - file:// 形式的文件 URI
+     *   - 其它应用复制的 content URI（如 MediaStore）通过 _data 列解析
+     * 无法解析或文件不存在时返回 null（调用方对 content:// 会退化为流拷贝）。
      */
     private File resolveClipboardFile(Uri uri) {
-        if (uri == null || !EXTERNAL_DOC_AUTHORITY.equals(uri.getAuthority())) {
+        if (uri == null) {
             return null;
         }
+        // DocumentsUI 拷贝/剪切时使用的 external storage 文档 URI
+        if (EXTERNAL_DOC_AUTHORITY.equals(uri.getAuthority())) {
+            return resolveExternalStorageFile(uri);
+        }
+        // 文件 URI（部分应用会以 file:// 形式复制）
+        if ("file".equals(uri.getScheme())) {
+            File f = new File(uri.getPath());
+            return f.exists() ? f : null;
+        }
+        // 其它应用复制的 content URI（如 MediaStore），尝试通过 _data 列解析真实路径
+        if ("content".equals(uri.getScheme())) {
+            return resolveProviderFile(uri);
+        }
+        return null;
+    }
+
+    /** 把 external-storage 的 document Uri 解析为真实文件（保持历史实现）。 */
+    private File resolveExternalStorageFile(Uri uri) {
         final String docId;
         try {
             docId = DocumentsContract.getDocumentId(uri);
         } catch (Exception e) {
-            Log.w(TAG,"resolveClipboardFile: cannot parse document id " + uri, e);
+            Log.w(TAG,"resolveExternalStorageFile: cannot parse document id " + uri, e);
             return null;
         }
         if (docId == null || !docId.startsWith(EXTERNAL_DOC_ROOT_ID)) {
@@ -3386,43 +3424,99 @@ public class Launcher extends StatefulActivity<LauncherState>
         return src.exists() ? src : null;
     }
 
+    /** 通过 provider 的 _data 列把 content URI 解析为真实本地文件（常见于 MediaStore）。 */
+    private File resolveProviderFile(Uri uri) {
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(
+                    uri, new String[]{MediaStore.MediaColumns.DATA}, null, null, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA);
+                if (idx >= 0) {
+                    String path = cursor.getString(idx);
+                    if (!TextUtils.isEmpty(path)) {
+                        File f = new File(path);
+                        if (f.exists()) {
+                            return f;
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.d(TAG,"resolveProviderFile: cannot query " + uri, e);
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+        return null;
+    }
+
     /**
-     * 同步对一组本地文件执行复制/移动：源来自剪贴板，目标统一为当前桌面目录。
-     * 目录递归复制；同名冲突自动追加 _1/_2… 后缀。
+     * 剪贴板中解析出的一个粘贴源：三种形态之一（file / uri / text）。
      */
-    private void pasteFilesToDesktop(List<File> srcs, int opType) throws IOException {
+    private static class PasteSource {
+        final File file;              // 可解析为真实本地文件（支持复制/移动）
+        final Uri uri;                // 其它应用的 content URI（仅流拷贝）
+        final String text;            // 纯文本（在桌面新建文本文件）
+        PasteSource(File file, Uri uri, String text) {
+            this.file = file;
+            this.uri = uri;
+            this.text = text;
+        }
+    }
+
+    /**
+     * 同步把所有粘贴源写入当前桌面目录：
+     *   - 本地文件按 opType 复制/移动，目录递归，同名冲突自动追加 _1/_2… 后缀；
+     *   - content URI 用 ContentResolver 流拷贝（仅复制）；
+     *   - 纯文本在桌面新建文本文件。
+     */
+    private void pasteSourcesToDesktop(List<PasteSource> srcs, int opType) throws IOException {
         File desktopDir = new File(FileUtils.getAllDesktopPath());
         if (!desktopDir.exists() && !desktopDir.mkdirs()) {
-            Log.e(TAG,"pasteFilesToDesktop: cannot create desktop dir " + desktopDir);
+            Log.e(TAG,"pasteSourcesToDesktop: cannot create desktop dir " + desktopDir);
             return;
         }
 
         File desktopCanonical = desktopDir.getCanonicalFile();
-        for (File src : srcs) {
-            if (!src.exists()) {
-                Log.w(TAG,"pasteFilesToDesktop: source not exists, skip " + src);
-                continue;
+        for (PasteSource src : srcs) {
+            if (src.file != null) {
+                pasteLocalFileToDesktop(desktopDir, desktopCanonical, src.file, opType);
+            } else if (src.uri != null) {
+                copyContentUriToDesktop(desktopDir, src.uri);
+            } else if (src.text != null) {
+                writeTextToDesktop(desktopDir, src.text);
             }
-            if (opType == PASTE_OP_MOVE) {
-                File srcParentFile = src.getCanonicalFile().getParentFile();
-                if (srcParentFile != null && srcParentFile.equals(desktopCanonical)) {
-                    // 同一目录内剪切+粘贴：视为无操作
-                    Log.d(TAG,"pasteFilesToDesktop: cut & paste in same folder, ignore " + src);
-                    continue;
-                }
-            }
-            File dst = pasteDestinationFor(desktopDir, src);
-            if (opType == PASTE_OP_MOVE) {
-                if (!src.renameTo(dst)) {
-                    // 跨文件系统 rename 失败时回退为复制后删除
-                    copyFileOrDir(src, dst);
-                    deleteRecursively(src);
-                }
-            } else {
-                copyFileOrDir(src, dst);
-            }
-            Log.d(TAG,"pasteFilesToDesktop " + src + " -> " + dst);
         }
+    }
+
+    /** 复制/移动一个本地文件到桌面目录。 */
+    private void pasteLocalFileToDesktop(File desktopDir, File desktopCanonical,
+            File src, int opType) throws IOException {
+        if (!src.exists()) {
+            Log.w(TAG,"pasteSourcesToDesktop: source not exists, skip " + src);
+            return;
+        }
+        if (opType == PASTE_OP_MOVE) {
+            File srcParentFile = src.getCanonicalFile().getParentFile();
+            if (srcParentFile != null && srcParentFile.equals(desktopCanonical)) {
+                // 同一目录内剪切+粘贴：视为无操作
+                Log.d(TAG,"pasteSourcesToDesktop: cut & paste in same folder, ignore " + src);
+                return;
+            }
+        }
+        File dst = pasteDestinationFor(desktopDir, src);
+        if (opType == PASTE_OP_MOVE) {
+            if (!src.renameTo(dst)) {
+                // 跨文件系统 rename 失败时回退为复制后删除
+                copyFileOrDir(src, dst);
+                deleteRecursively(src);
+            }
+        } else {
+            copyFileOrDir(src, dst);
+        }
+        Log.d(TAG,"pasteSourcesToDesktop " + src + " -> " + dst);
     }
 
     /**
@@ -3441,6 +3535,95 @@ public class Launcher extends StatefulActivity<LauncherState>
             dst = new File(desktopDir, base + "_" + (i++) + ext);
         } while (dst.exists());
         return dst;
+    }
+
+    /**
+     * 在桌面目录下为指定文件名生成不冲突的目标路径（重名追加 _1/_2… 后缀）。
+     */
+    private File uniqueDestinationForName(File desktopDir, String name) {
+        File dst = new File(desktopDir, name);
+        if (!dst.exists()) {
+            return dst;
+        }
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
+        int i = 1;
+        do {
+            dst = new File(desktopDir, base + "_" + (i++) + ext);
+        } while (dst.exists());
+        return dst;
+    }
+
+    /**
+     * 通过 ContentResolver 流拷贝把其它应用提供的 content URI 保存到桌面。
+     * 文件名取 OpenableColumns.DISPLAY_NAME，冲突时自动追加 _1/_2… 后缀。
+     */
+    private void copyContentUriToDesktop(File desktopDir, Uri uri) {
+        String name = queryDisplayName(uri);
+        if (TextUtils.isEmpty(name)) {
+            Log.w(TAG,"copyContentUriToDesktop: cannot get display name for " + uri);
+            return;
+        }
+        File dst = uniqueDestinationForName(desktopDir, name);
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                Log.w(TAG,"copyContentUriToDesktop: openInputStream null for " + uri);
+                return;
+            }
+            try (OutputStream out = new FileOutputStream(dst)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+            }
+            Log.d(TAG,"copyContentUriToDesktop " + uri + " -> " + dst);
+        } catch (Exception e) {
+            Log.e(TAG,"copyContentUriToDesktop failed for " + uri, e);
+        }
+    }
+
+    /**
+     * 查询 content URI 的显示文件名，查询失败时回退为 URI 最后一段。
+     */
+    private String queryDisplayName(Uri uri) {
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(
+                    uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String name = cursor.getString(idx);
+                    if (!TextUtils.isEmpty(name)) {
+                        return name;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.d(TAG,"queryDisplayName failed for " + uri, e);
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+        String last = uri.getLastPathSegment();
+        return TextUtils.isEmpty(last) ? null : last;
+    }
+
+    /**
+     * 把纯文本内容写入桌面新建的文本文件。
+     */
+    private void writeTextToDesktop(File desktopDir, String text) {
+        File dst = uniqueDestinationForName(desktopDir, "clipboard.txt");
+        try (Writer writer = new OutputStreamWriter(
+                new FileOutputStream(dst), StandardCharsets.UTF_8)) {
+            writer.write(text);
+            Log.d(TAG,"writeTextToDesktop text -> " + dst);
+        } catch (Exception e) {
+            Log.e(TAG,"writeTextToDesktop failed", e);
+        }
     }
 
     /**

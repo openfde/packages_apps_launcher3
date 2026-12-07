@@ -24,7 +24,6 @@ import android.view.ViewRootImpl;
 import android.graphics.drawable.LayerDrawable;
 import com.android.internal.graphics.drawable.BackgroundBlurDrawable;
 import android.annotation.TargetApi
-import android.content.ClipDescription;
 import android.content.ClipboardManager;
 
 class NewOptionsPopupWindow(contentView: View, width: Int, height: Int,val launcher : Launcher) : PopupWindow(contentView, width, height,true) {
@@ -176,11 +175,11 @@ class NewOptionsPopupWindow(contentView: View, width: Int, height: Int,val launc
             }
         }
 
-        // 粘贴：剪贴板中有文件时按钮可用(正常颜色)，否则置灰
+        // 粘贴：剪贴板中有内容时按钮可用(正常颜色)，否则置灰
         val pasteView = contentView.findViewById<TextView>(R.id.text_paste)
         updatePasteButton(pasteView)
         pasteView?.setOnClickListener({
-            if (hasClipboardFiles()) {
+            if (hasClipboardContent()) {
                 launcher.gotoDocApp(FileUtils.PASTE_FILE, "")
                 dismiss()
             }
@@ -232,39 +231,31 @@ class NewOptionsPopupWindow(contentView: View, width: Int, height: Int,val launc
     }
 
     /**
-     * 判断系统剪贴板中是否包含文件(URI)，用于决定粘贴按钮是否可用。
+     * 判断系统剪贴板中是否有内容，用于决定粘贴按钮是否可用。
+     *
+     * 只要剪贴板有内容（文件 URI / 纯文本 / 图片等任意内容）就可用；即使 Launcher 不在最顶层，
+     * 只要剪贴板有内容，按钮也不得置灰。后台/无焦点时读取剪贴板可能受限，读取失败一律按"有内容"
+     * 处理，避免误置灰。
      */
-    private fun hasClipboardFiles(): Boolean {
+    fun hasClipboardContent(): Boolean {
         return try {
             val clipboardManager = launcher.getSystemService(ClipboardManager::class.java)
                 ?: return false
             if (!clipboardManager.hasPrimaryClip()) return false
-            val clip = clipboardManager.primaryClip ?: return false
-            val description = clipboardManager.primaryClipDescription
-            if (description != null &&
-                description.hasMimeType(ClipDescription.MIMETYPE_TEXT_URILIST)
-            ) {
-                return true
-            }
-            for (i in 0 until clip.itemCount) {
-                if (clip.getItemAt(i).uri != null) {
-                    return true
-                }
-            }
-            false
+            (clipboardManager.primaryClip?.itemCount ?: 0) > 0
         } catch (e: Exception) {
-            false
+            true
         }
     }
 
     /**
-     * 更新粘贴按钮状态：剪贴板有文件时正常颜色，否则置灰。
+     * 更新粘贴按钮状态：剪贴板有内容时正常颜色，否则置灰。
      */
     fun updatePasteButton(pasteView: TextView?) {
         val view = pasteView
             ?: contentView.findViewById<TextView>(R.id.text_paste)
             ?: return
-        val enabled = hasClipboardFiles()
+        val enabled = hasClipboardContent()
         view.setTextColor(
             launcher.getColor(
                 if (enabled) R.color.desktop_menu_text_enabled
