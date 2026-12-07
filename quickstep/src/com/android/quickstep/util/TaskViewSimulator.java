@@ -54,7 +54,6 @@ import com.android.quickstep.FallbackWindowInterface;
 import com.android.quickstep.FullscreenDrawParams;
 import com.android.quickstep.TaskAnimationManager;
 import com.android.quickstep.util.SurfaceTransaction.SurfaceProperties;
-import com.android.quickstep.views.desk.DeskOverview;
 import com.android.systemui.shared.recents.model.ThumbnailData;
 import com.android.systemui.shared.recents.utilities.PreviewPositionHelper;
 import com.android.wm.shell.shared.split.SplitBounds;
@@ -90,6 +89,7 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
 
     private final Matrix mMatrix = new Matrix();
     private final Matrix mMatrixTmp = new Matrix();
+    private final float[] mTmpMatrixValues = new float[9];
 
     // Thumbnail view properties
     private final Rect mThumbnailPosition = new Rect();
@@ -145,10 +145,7 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
                 : new FullscreenDrawParams(context);
         mOrientationStateId = mOrientationState.getStateId();
         Resources resources = context.getResources();
-        // The desk overview keeps the carousel LTR even on a landscape display (see
-        // RecentsView#shouldUseRtlLayout), so the simulators have to agree with it.
-        mIsRecentsRtl = !DeskOverview.isEnabled()
-                && mOrientationState.getOrientationHandler().getRecentsRtlSetting(resources);
+        mIsRecentsRtl = mOrientationState.getOrientationHandler().getRecentsRtlSetting(resources);
         carouselScale.value = 1f;
     }
 
@@ -159,10 +156,7 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
         mDp = dp;
         mLayoutValid = false;
         mOrientationState.setDeviceProfile(dp);
-        // The simulator has to use the same size the task view is laid out with. In the desk
-        // overview the grid layout is disabled, so a non focused task is not a grid task there.
-        mIsGridTask = DeskOverview.shouldUseGridOverview(
-                dp.getDeviceProperties().isLargeScreen()) && !mIsDesktopTask;
+        mIsGridTask = dp.getDeviceProperties().isLargeScreen() && !mIsDesktopTask;
         calculateTaskSize();
     }
 
@@ -517,6 +511,16 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
             mTempRectF.set(0, 0, taskWidth, taskHeight);
             mInversePositionMatrix.mapRect(mTempRectF);
             mTempRectF.roundOut(mTmpCropRect);
+        }
+
+        // Guard against degenerate zero-scale matrices (e.g. the first unlaid-out frame of a
+        // Recents transition), which cause SurfaceFlinger to reject the transform as invalid
+        // and hide the task leash for 1 frame.
+        mMatrix.getValues(mTmpMatrixValues);
+        float det = mTmpMatrixValues[Matrix.MSCALE_X] * mTmpMatrixValues[Matrix.MSCALE_Y]
+                - mTmpMatrixValues[Matrix.MSKEW_X] * mTmpMatrixValues[Matrix.MSKEW_Y];
+        if (Math.abs(det) < 1e-6f) {
+            return;
         }
 
         params.setProgress(1f - fullScreenProgress);

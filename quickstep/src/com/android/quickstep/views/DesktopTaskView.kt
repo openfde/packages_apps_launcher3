@@ -21,7 +21,6 @@ import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.PointF
 import android.graphics.Rect
@@ -34,7 +33,6 @@ import android.view.Display.INVALID_DISPLAY
 import android.view.Gravity
 import android.view.View
 import android.widget.Button;
-import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
@@ -116,8 +114,6 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
     private lateinit var iconTouchDelegate: TransformingTouchDelegate
     private lateinit var contentView: DesktopTaskContentView
     private lateinit var backgroundView: View
-    private lateinit var deskEmptyHint: TextView
-    private var hasBoundTasks = false
 
     /**
      * Controls the gradual transition from the default positions to the organized non-overlapping
@@ -187,36 +183,16 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
         component.inject(this)
     }
 
-    /**
-     * The desk card is frameless: no hover or focus border around the whole desk. The border of
-     * [TaskView] is drawn with the alpha channel forced to opaque, so a transparent border colour
-     * would still show up as a solid black frame.
-     */
-    override val drawsHoverAndFocusBorders: Boolean
-        get() = false
-
     override fun onFinishInflate() {
         super.onFinishInflate()
         contentView =
             findViewById<DesktopTaskContentView>(R.id.desktop_content).apply {
                 cornerRadius = contentViewFullscreenParams.currentCornerRadius
                 backgroundView = findViewById(R.id.background)
-                // No plate behind the desk: the windows float directly on the frosted wallpaper of
-                // the overview, like a real desktop instead of a card.
-                backgroundView.setBackgroundColor(Color.TRANSPARENT)
+                backgroundView.setBackgroundColor(
+                    resources.getColor(android.R.color.system_neutral2_300, context.theme)
+                )
             }
-        deskEmptyHint = findViewById(R.id.desk_empty_hint)
-    }
-
-    /**
-     * Shows the "no windows" hint when the desk is empty. An empty desk still renders its plate so
-     * the user can see the desk and tap it to go there.
-     */
-    fun updateDeskVisuals() {
-        if (groupTask == null || !::deskEmptyHint.isInitialized) {
-            return
-        }
-        deskEmptyHint.visibility = if (taskContainers.isEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun positionTaskWindows(updateLayout: Boolean = false) {
@@ -339,9 +315,7 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
                 // The taskContentView and its descendant close button should only be focusable
                 // if the task is actually visible. Note that disabling the view also makes
                 // it not hoverable.
-                // No hover border on windows: overview already highlights the desk that is on
-                // screen, and the hover outline around every window made the stage look noisy.
-                taskContentView.isHoverable = false
+                taskContentView.isHoverable = renderedInOverview
                 taskContentView.isFocusable = renderedInOverview
                 taskContentView.descendantFocusability =
                     if (renderedInOverview) FOCUS_BEFORE_DESCENDANTS else FOCUS_BLOCK_DESCENDANTS
@@ -425,15 +399,6 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
 
         val backgroundViewIndex = contentView.indexOfChild(backgroundView)
         Log.d(TAG, "bella_launcher bind tasks "+tasks.size  + " ,deskId: "+desktopTask.deskId+ " ,displayId: "+desktopTask.displayId)
-        // A pooled view is normally cleaned in onRecycle(), but the same desk view can be rebound
-        // while still on screen (e.g. after a window moved to another desk). Drop the previous
-        // windows so a removed one cannot leave a stale tile behind.
-        if (hasBoundTasks) {
-            taskContainers.forEach { removeAndRecycleThumbnailView(it) }
-        }
-        taskContainers = emptyList()
-        taskRemoveAnimator?.cancel()
-        taskRemoveAnimator = null
         taskContainers =
             tasks.map { task ->
                 val taskContentView = taskContentViewPool.view
@@ -458,9 +423,7 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
                     taskOverlayFactory,
                 )
             }
-        hasBoundTasks = true
         onBind(orientedState, taskOverlayFactory)
-        updateDeskVisuals()
     }
 
     override fun onBind(
@@ -478,10 +441,6 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
         taskContainers.forEach { removeAndRecycleThumbnailView(it) }
         remoteTargetHandles = null
         taskIdReorderToFront = null
-        hasBoundTasks = false
-        if (::deskEmptyHint.isInitialized) {
-            deskEmptyHint.visibility = View.GONE
-        }
     }
 
     @SuppressLint("RtlHardcoded")
@@ -646,8 +605,6 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
             }
 
         updateTaskPositions(taskId)
-        // A desk that just lost its last window shows the empty hint again.
-        updateDeskVisuals()
     }
 
     private fun removeAndRecycleThumbnailView(taskContainer: TaskContainer) {

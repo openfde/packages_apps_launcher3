@@ -55,6 +55,7 @@ import com.android.launcher3.display.DisplayController
 import com.android.launcher3.statehandlers.DesktopVisibilityController.Companion.INACTIVE_DESK_ID
 import com.android.launcher3.statehandlers.DesktopVisibilityController.DesktopVisibilityListener
 import com.android.launcher3.statemanager.BaseState
+import com.android.launcher3.uioverrides.QuickstepLauncher
 import com.android.launcher3.util.IntArray
 import com.android.launcher3.util.RunnableList
 import com.android.launcher3.util.SafeCloseable
@@ -471,28 +472,31 @@ constructor(
         }
     }
 
+    private fun activeCustomRecents() =
+        (recentsView.container as? QuickstepLauncher)
+            ?.getCustomRecentsRootView()
+            ?.takeIf { it.isOverviewOpen }
+
     override fun onDeskAdded(displayId: Int, deskId: Int) {
         if (displayId != this.displayId) return
+        activeCustomRecents()?.let {
+            it.onExternalTasksChanged()
+            return
+        }
 
         with(recentsView) {
             if (getDesktopTaskViewForDeskId(deskId) != null) {
                 Log.e(TAG, "A task view for this desk has already been added.")
                 return
             }
-            // In the desk overview a page is a whole desk, so a new desk is the first page and the
-            // "+" affordance lives in the desk strip instead of being a page of its own.
-            val deskOverview = isDeskOverviewMode
             val currentPageChild = getChildAt(currentPage)
 
             val wasEmpty = isEmpty()
             if (wasEmpty) {
-                // Add ClearAllButton and AddDesktopButton if they are not present. In the desk
-                // overview the "+" lives in the desk strip instead of being a page.
-                if (!deskOverview) {
-                    addDeskButton?.let {
-                        it.setContentVisibility(toVisible = false, animate = false)
-                        addView(it)
-                    }
+                // Add ClearAllButton and AddDesktopButton if they are not present.
+                addDeskButton?.let {
+                    it.setContentVisibility(toVisible = false, animate = false)
+                    addView(it)
                 }
                 addView(clearAllButton)
             }
@@ -511,31 +515,28 @@ constructor(
                 pagedViewOrientedState,
                 taskOverlayFactory,
             )
-            desktopTaskView.isInvisible = !deskOverview
+            desktopTaskView.isInvisible = true
 
-            val insertionIndex =
-                if (deskOverview) 0 else 1 + indexOfChild(addDeskButton!!)
+            val insertionIndex = 1 + indexOfChild(addDeskButton!!)
             addView(desktopTaskView, insertionIndex)
             updateTaskSize()
             updateChildTaskOrientations()
             updateScrollSynchronously()
-            if (deskOverview) {
-                resetTaskVisuals(desktopTaskView)
-            } else {
-                animateDesktopTaskViewSpringIn(desktopTaskView, fadeInAddDesktopButton = wasEmpty)
-            }
+            animateDesktopTaskViewSpringIn(desktopTaskView, fadeInAddDesktopButton = wasEmpty)
 
             // Set Current Page based on the stored View.
             currentPageChild?.let { setCurrentPage(indexOfChild(it)) }
             // Reset visuals for the newly created desk.
             resetTaskVisuals(desktopTaskView)
-            // Refresh the strip and, when the desk was requested from it, move to the new desk.
-            onDeskAdded(deskId)
         }
     }
 
     override fun onDeskRemoved(displayId: Int, deskId: Int) {
         if (displayId != this.displayId) return
+        activeCustomRecents()?.let {
+            it.onExternalTasksChanged()
+            return
+        }
 
         // We need to distinguish between desk removals that are triggered from outside of
         // overview vs. the ones that were initiated from overview by dismissing the
@@ -543,14 +544,11 @@ constructor(
         getDesktopTaskViewForDeskId(deskId)?.let {
             recentsView.dismissTaskView(it, /* removeTask= */ true)
         }
-        recentsView.onDeskRemoved(deskId)
     }
 
     override fun onActiveDeskChanged(displayId: Int, newActiveDesk: Int, oldActiveDesk: Int) {
-        if (displayId == this.displayId) {
-            recentsView.syncDeskStrip()
-            // A window move initiated from the desk strip must not close overview.
-            if (recentsView.shouldSuppressDeskAutoClose()) return
+        if (displayId == this.displayId && activeCustomRecents() != null) {
+            return
         }
         if (betterDeskDeactivationInRecentsTransition()) return
         if (!isInDesktopFirstMode()) return
@@ -573,8 +571,13 @@ constructor(
         displayId: Int,
         deskId: Int,
     ) {
-        // The window we just moved shows up in its new desk; keep overview open.
-        if (recentsView.shouldSuppressDeskAutoClose()) return
+        if (displayId == this.displayId) {
+            activeCustomRecents()?.let {
+                // Moving a window between desks inside custom overview must NOT close overview.
+                it.onExternalTasksChanged()
+                return
+            }
+        }
         if (!betterDeskDeactivationInRecentsTransition()) return
         if (!isInDesktopFirstMode()) return
         if (displayId != this.displayId) return

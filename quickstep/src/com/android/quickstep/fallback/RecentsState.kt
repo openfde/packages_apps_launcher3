@@ -38,7 +38,6 @@ import com.android.launcher3.views.ActivityContext
 import com.android.launcher3.views.ScrimColors
 import com.android.quickstep.views.RecentsView
 import com.android.quickstep.views.RecentsViewContainer
-import com.android.quickstep.views.desk.DeskOverview
 
 /** State definition for Fallback recents */
 open class RecentsState(@JvmField val ordinal: Int, private val mFlags: Int) :
@@ -101,9 +100,7 @@ open class RecentsState(@JvmField val ordinal: Int, private val mFlags: Int) :
 
     /** For this state, whether tasks should layout as a grid rather than a list. */
     override fun displayOverviewTasksAsGrid(deviceProfile: DeviceProfile) =
-        DeskOverview.shouldUseGridOverview(
-            hasFlag(FLAG_SHOW_AS_GRID) && deviceProfile.deviceProperties.isLargeScreen
-        )
+        hasFlag(FLAG_SHOW_AS_GRID) && deviceProfile.deviceProperties.isLargeScreen
 
     override fun showTaskThumbnailSplash() = hasFlag(FLAG_TASK_THUMBNAIL_SPLASH)
 

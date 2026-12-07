@@ -25,12 +25,12 @@ import static com.android.launcher3.util.Executors.MAIN_EXECUTOR;
 
 import android.annotation.TargetApi;
 import android.content.Context;
+import android.graphics.Canvas;
 import android.os.Build;
 import android.util.AttributeSet;
-import android.util.Log;
-import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 
 import androidx.annotation.Nullable;
 
@@ -50,6 +50,10 @@ import com.android.quickstep.GestureState;
 import com.android.quickstep.SystemUiProxy;
 import com.android.quickstep.split.SplitSelectStateController;
 import com.android.quickstep.util.SurfaceTransactionApplier;
+import com.android.quickstep.views.customrecents.CustomRecentsConfig;
+import com.android.quickstep.views.customrecents.CustomRecentsProxy;
+import com.android.quickstep.views.customrecents.CustomRecentsRootView;
+import com.android.quickstep.views.customrecents.OverviewStateData;
 import com.android.wm.shell.shared.GroupedTaskInfo;
 import com.android.wm.shell.shared.desktopmode.DesktopModeTransitionSource;
 
@@ -61,8 +65,6 @@ import kotlin.Unit;
 @TargetApi(Build.VERSION_CODES.O)
 public class LauncherRecentsView extends RecentsView<QuickstepLauncher, LauncherState>
         implements StateListener<LauncherState> {
-
-    private static final String TAG = "LauncherRecentsView";
 
     public LauncherRecentsView(Context context) {
         this(context, null);
@@ -145,6 +147,23 @@ public class LauncherRecentsView extends RecentsView<QuickstepLauncher, Launcher
 
     @Override
     public void onStateTransitionStart(LauncherState toState) {
+        if (isCustomRecentsAvailable()) {
+            CustomRecentsRootView custom = mContainer.getCustomRecentsRootView();
+            if (custom != null) {
+                if (toState == LauncherState.BACKGROUND_APP && !custom.isOverviewOpen()) {
+                    // Pre-initialize mFullscreenProgress=1 before RecentsViewStateController
+                    // applies CONTENT_ALPHA=1 in setState(BACKGROUND_APP), so the backdrop stays
+                    // at alpha=0 until createBackgroundToOverviewAnim animates 1 -> 0.
+                    mFullscreenProgress = 1f;
+                    custom.prepareEnterTransition();
+                } else if (toState == OVERVIEW && !custom.isOverviewOpen()) {
+                    custom.prepareEnterTransition();
+                } else if (!toState.isRecentsViewVisible && (custom.isOverviewOpen()
+                        || custom.getVisibility() == VISIBLE)) {
+                    custom.cancelAndHide();
+                }
+            }
+        }
         setOverviewStateEnabled(toState.isRecentsViewVisible);
 
         if (toState.displayOverviewTasksAsGrid(mContainer.getDeviceProfile())) {
@@ -191,54 +210,96 @@ public class LauncherRecentsView extends RecentsView<QuickstepLauncher, Launcher
         if (finalState.isRecentsViewVisible && finalState != OVERVIEW_MODAL_TASK) {
             setTaskBorderEnabled(true);
         }
-        applyDeskSelectedInOverview(finalState);
-    }
 
-    /**
-     * Leaving overview by going home honours the desk the user was looking at: overview shows one
-     * desk at a time, but paging between desks does not activate them in the shell. Without this,
-     * pressing Home would always reveal the desk that was active before overview was opened.
-     *
-     * Launches are handled by the shell itself (the desk of the launched window is activated by
-     * the transition), which is why this only runs for the home state.
-     */
-    private void applyDeskSelectedInOverview(LauncherState finalState) {
-        final int fullscreenTaskId = getFullscreenSelectedInStrip();
-        clearFullscreenSelectedInStrip();
-        if (finalState == LauncherState.NORMAL && isDeskOverviewMode()
-                && fullscreenTaskId != INVALID_TASK_ID) {
-            // The user picked a fullscreen window in the strip: leave overview into it, where it
-            // goes back to its normal fullscreen state.
-            TaskView taskView = getTaskViewByTaskId(fullscreenTaskId);
-            if (taskView != null) {
-                setLastExitedFullscreenTaskId(fullscreenTaskId);
-                Log.d("DESKTRACE", "退出概览进入全屏窗口 任务=" + fullscreenTaskId
-                        + " 页=" + indexOfChild(taskView) + " 当前页=" + getCurrentPage());
-                Log.d(TAG, "applyDeskSelectedInOverview - launching fullscreen task "
-                        + fullscreenTaskId);
-                taskView.launchWithAnimation();
-                return;
+        if (isCustomRecentsAvailable()) {
+            CustomRecentsRootView custom = mContainer.getCustomRecentsRootView();
+            if (custom != null) {
+                if (finalState == OVERVIEW) {
+                    // Open custom overview first (registers presented exploded bounds & elevated
+                    // Home layer in WM Shell), then finish RecentsTransition whose finish
+                    // transaction atomically preserves those exact exploded bounds (zero snap-back).
+                    if (!custom.isOverviewOpen()) {
+                        if (custom.openOverview()) {
+                            // Wait until Launcher's RenderThread submits the frame containing the
+                            // punched live-window cutouts to SurfaceFlinger before finishing
+                            // RecentsTransition (which elevates RootHomeTask above the app windows),
+                            // avoiding a 1-frame solid-blur occlusion over the live windows.
+                            finishRecentsAfterCutoutFrameCommit(custom);
+                        }
+                    }
+                } else if (!finalState.isRecentsViewVisible
+                        && (custom.isOverviewOpen() || custom.getVisibility() == VISIBLE)) {
+                    custom.cancelAndHide();
+                }
             }
         }
-        final int deskId = getDeskSelectedInStrip();
-        clearDeskSelectedInStrip();
-        if (finalState != LauncherState.NORMAL || !isDeskOverviewMode()
-                || deskId == DesktopVisibilityController.INACTIVE_DESK_ID) {
+    }
+
+    @Override
+    public void setContentAlpha(float alpha) {
+        super.setContentAlpha(alpha);
+        if (isCustomRecentsAvailable()) {
+            CustomRecentsRootView custom = mContainer.getCustomRecentsRootView();
+            if (custom != null) {
+                custom.onHostTransitionProgressChanged(alpha, mFullscreenProgress);
+            }
+        }
+    }
+
+    @Override
+    public void setFullscreenProgress(float fullscreenProgress) {
+        super.setFullscreenProgress(fullscreenProgress);
+        if (isCustomRecentsAvailable()) {
+            CustomRecentsRootView custom = mContainer.getCustomRecentsRootView();
+            if (custom != null) {
+                custom.onHostTransitionProgressChanged(getContentAlpha(), fullscreenProgress);
+            }
+        }
+    }
+
+    private void finishRecentsAfterCutoutFrameCommit(CustomRecentsRootView custom) {
+        final boolean[] finished = {false};
+        final Runnable doFinish = () -> {
+            if (finished[0]) return;
+            finished[0] = true;
+            finishRecentsAnimation(true /* toHome */, false /* shouldPip */, () -> {
+                if (custom.isOverviewOpen()) {
+                    custom.reapplyCurrentPresentation();
+                }
+            });
+        };
+        custom.invalidate();
+        ViewTreeObserver vto = custom.getViewTreeObserver();
+        if (vto != null && vto.isAlive()) {
+            vto.registerFrameCommitCallback(doFinish);
+            custom.postDelayed(doFinish, 60L);
+        } else {
+            doFinish.run();
+        }
+    }
+
+    private boolean isCustomRecentsAvailable() {
+        return CustomRecentsConfig.ENABLED
+                && mContainer.getCustomRecentsRootView() != null
+                && CustomRecentsProxy.INSTANCE.isAvailable(mContainer);
+    }
+
+    @Override
+    protected void dispatchDraw(Canvas canvas) {
+        if (isCustomRecentsAvailable()
+                && getStateManager().getState().isRecentsViewVisible) {
+            // CustomRecentsRootView owns all overview rendering; suppress AOSP RecentsView drawing.
             return;
         }
-        final int activeDeskId = DesktopVisibilityController.INSTANCE.get(mContainer)
-                .getActiveDeskId(mContainer.getDisplayId());
-        if (activeDeskId == deskId || activeDeskId == DesktopVisibilityController.INACTIVE_DESK_ID) {
-            // Nothing to do, or the shell is not presenting a desk at all; activating one would
-            // pull windows to the front for no reason.
-            return;
+        super.dispatchDraw(canvas);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (isCustomRecentsAvailable() && mContainer.isCustomRecentsActive()) {
+            return false;
         }
-        setLastExitedDeskId(deskId);
-        Log.d("DESKTRACE", "退出概览进入桌面 桌面=" + deskId + " 当前活动桌面=" + activeDeskId
-                + " 当前页=" + getCurrentPage());
-        Log.d(TAG, "applyDeskSelectedInOverview - activating desk " + deskId);
-        SystemUiProxy.INSTANCE.get(mContainer)
-                .activateDesk(deskId, null, null, DesktopModeTransitionSource.RECENTS);
+        return super.dispatchTouchEvent(ev);
     }
 
     @Override
@@ -248,8 +309,7 @@ public class LauncherRecentsView extends RecentsView<QuickstepLauncher, Launcher
             LauncherState state = getStateManager().getState();
             boolean hasClearAllButton = (state.getVisibleElements(mContainer.getLauncherUiState())
                             & CLEAR_ALL_BUTTON) != 0;
-            // The desk overview has no clear all page: desks are closed from the desk strip.
-            setDisallowScrollToClearAll(!hasClearAllButton || isDeskOverviewMode());
+            setDisallowScrollToClearAll(!hasClearAllButton);
         }
     }
 
@@ -308,6 +368,21 @@ public class LauncherRecentsView extends RecentsView<QuickstepLauncher, Launcher
     @Override
     public void onGestureAnimationStart(GroupedTaskInfo groupedTaskInfo) {
         super.onGestureAnimationStart(groupedTaskInfo);
+        if (isCustomRecentsAvailable()) {
+            CustomRecentsRootView custom = mContainer.getCustomRecentsRootView();
+            if (custom != null && !custom.isOverviewOpen()) {
+                int sourceKeyHint = OverviewStateData.INVALID_KEY;
+                if (groupedTaskInfo != null) {
+                    if (groupedTaskInfo.isBaseType(GroupedTaskInfo.TYPE_DESK)
+                            && groupedTaskInfo.getDeskId() >= 0) {
+                        sourceKeyHint = groupedTaskInfo.getDeskId();
+                    } else if (groupedTaskInfo.getTaskInfo1() != null) {
+                        sourceKeyHint = -groupedTaskInfo.getTaskInfo1().taskId;
+                    }
+                }
+                custom.prepareEnterTransition(sourceKeyHint);
+            }
+        }
     }
 
     @Override
@@ -316,6 +391,12 @@ public class LauncherRecentsView extends RecentsView<QuickstepLauncher, Launcher
                 DesktopVisibilityController.INSTANCE.get(mContainer);
         boolean showDesktopApps = false;
         GestureState.GestureEndTarget endTarget = mCurrentGestureEndTarget;
+        if (endTarget != GestureState.GestureEndTarget.RECENTS && isCustomRecentsAvailable()) {
+            CustomRecentsRootView custom = mContainer.getCustomRecentsRootView();
+            if (custom != null && !custom.isOverviewOpen() && custom.getVisibility() == VISIBLE) {
+                custom.cancelAndHide();
+            }
+        }
         if (endTarget == GestureState.GestureEndTarget.LAST_TASK
                 && desktopVisibilityController.isInDesktopModeAndNotInOverview(
                 mContainer.getDisplayId())) {

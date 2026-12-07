@@ -69,7 +69,7 @@ import com.android.quickstep.util.AnimatorControllerWithResistance;
 import com.android.quickstep.util.ContextInitListener;
 import com.android.quickstep.views.RecentsView;
 import com.android.quickstep.views.RecentsViewContainer;
-import com.android.quickstep.views.desk.DeskOverview;
+import com.android.quickstep.views.customrecents.CustomRecentsConfig;
 import com.android.systemui.shared.recents.model.ThumbnailData;
 
 import java.util.HashMap;
@@ -386,13 +386,8 @@ public abstract class BaseContainerInterface<STATE_TYPE extends BaseState<STATE_
 
     public final void calculateTaskSize(Context context, DeviceProfile dp, Rect outRect,
             RecentsPagedOrientationHandler orientationHandler) {
-        int stageTop = DeskOverview.getStageTop(context, dp.getInsets().top);
-        if (stageTop > 0) {
-            // Desk overview: the desk fills the stage below the strip instead of being a floating
-            // card capped at overview_max_scale. The task rect is the shared source of truth for
-            // both the settled layout and the swipe up animation, so keeping it here means the two
-            // agree on where the desk goes.
-            calculateStageTaskSize(context, dp, stageTop, outRect);
+        if (CustomRecentsConfig.ENABLED) {
+            CustomRecentsConfig.computeStageRectForDeviceProfile(context, dp, outRect);
             return;
         }
         if (dp.getDeviceProperties().isLargeScreen()) {
@@ -416,31 +411,6 @@ public abstract class BaseContainerInterface<STATE_TYPE extends BaseState<STATE_
                     outRect,
                     orientationHandler);
         }
-    }
-
-    /**
-     * Fits the desk into the stage below the desk strip. The stage spans the display width and
-     * everything below the strip, so the desk keeps the display aspect ratio and is only
-     * letterboxed when the stage and the display do not have the same aspect.
-     */
-    private void calculateStageTaskSize(Context context, DeviceProfile dp, int stageTop,
-            Rect outRect) {
-        Resources res = context.getResources();
-        int sideMargin = res.getDimensionPixelSize(R.dimen.desk_stage_side_margin);
-        int bottom = dp.getDeviceProperties().getHeightPx() - dp.getInsets().bottom
-                - res.getDimensionPixelSize(R.dimen.desk_stage_bottom_margin);
-        if (dp.getDeviceProperties().isLargeScreen()
-                && !dp.getTaskbarProfile().isTransientTaskbar()) {
-            bottom -= dp.getTaskbarProfile().getHeight();
-        }
-        Rect stage = new Rect(0, stageTop, dp.getDeviceProperties().getWidthPx(), bottom);
-        stage.inset(sideMargin, 0);
-        if (stage.width() <= 0 || stage.height() <= 0) {
-            // Degenerate size (for example mid configuration change): keep a usable rect.
-            outRect.setEmpty();
-            return;
-        }
-        calculateTaskSizeInternal(dp, stage, /* targetScale= */ 1f, Gravity.CENTER, outRect);
     }
 
     private void calculateLargeTileSize(Context context, DeviceProfile dp, Rect outRect) {

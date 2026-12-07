@@ -83,19 +83,16 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.LocusId;
 import android.content.res.Configuration;
-import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.BlendMode;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
-import android.graphics.Outline;
 import android.graphics.Point;
 import android.graphics.PointF;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.os.Trace;
@@ -116,14 +113,12 @@ import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.RemoteAnimationTarget;
 import android.view.View;
-import android.view.ViewOutlineProvider;
 import android.view.ViewDebug;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver.OnScrollChangedListener;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.Interpolator;
-import android.widget.ImageView;
 import android.widget.ListView;
 import android.widget.OverScroller;
 import android.widget.Toast;
@@ -218,19 +213,10 @@ import com.android.quickstep.util.SplitTask;
 import com.android.quickstep.util.SurfaceTransaction;
 import com.android.quickstep.util.SurfaceTransactionApplier;
 import com.android.quickstep.util.TaskGridNavHelper;
-import com.android.quickstep.util.RemoteTargetHandleUtilKt;
 import com.android.quickstep.util.TaskViewSimulator;
 import com.android.quickstep.util.TaskVisualsChangeListener;
 import com.android.quickstep.util.TransformParams;
 import com.android.quickstep.util.VibrationConstants;
-import com.android.quickstep.views.desk.DeskBackdropView;
-import com.android.quickstep.views.desk.DeskCardInfo;
-import com.android.quickstep.views.desk.DeskCardView;
-import com.android.quickstep.views.desk.DeskOverview;
-import com.android.quickstep.views.desk.DeskStripView;
-import com.android.quickstep.views.desk.DeskStripModel;
-import com.android.quickstep.views.desk.DeskThumbnailLoader;
-import com.android.quickstep.views.desk.DeskWindow;
 import com.android.quickstep.window.RecentsWindowManager;
 import com.android.systemui.shared.recents.model.Task;
 import com.android.systemui.shared.recents.model.Task.TaskKey;
@@ -255,7 +241,6 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -281,18 +266,6 @@ public abstract class RecentsView<
 
     protected static final String TAG = "RecentsView";
     private static final String PAGE_SCROLL_TAG = "RecentsPageScroll";
-
-    // Timing of the desk switcher interactions.
-    private static final int DESK_SWITCH_DURATION_MS = 320;
-    private static final long DESK_CREATE_TIMEOUT_MS = 2000;
-    /** Delay before the desk model is reloaded after a window moved to another desk. */
-    private static final long DESK_MOVE_REFRESH_DELAY_MS = 1200;
-    /** How long the shell may report desk changes caused by our own move without closing overview. */
-    private static final long DESK_MOVE_SUPPRESS_MS = 2500;
-    /** Largest scale the window snapshot grows to while it is dragged towards the bottom. */
-    private static final float DESK_DRAG_MAX_SCALE = 1f;
-    /** Scale the dragged window starts at; it grows to [DESK_DRAG_MAX_SCALE] moving down. */
-    private static final float DESK_DRAG_START_SCALE = 0.8f;
 
     public static final FloatProperty<RecentsView<?, ?>> CONTENT_ALPHA =
             new FloatProperty<>("contentAlpha") {
@@ -877,94 +850,6 @@ public abstract class RecentsView<
 
     private final boolean mIsMultipleDesktopFrontendEnabled;
 
-    // region desk switcher
-
-    /** Strip of desk thumbnails shown above overview. Lazily resolved from the Launcher layout. */
-    @Nullable private DeskStripView mDeskStrip;
-
-    /** Frosted full screen backdrop behind the overview content, resolved lazily as well. */
-    @Nullable private DeskBackdropView mDeskBackdrop;
-
-    /** Windows whose snapshot has already been requested for the strip miniatures. */
-    private final Set<Integer> mRequestedDeskThumbnails = new HashSet<>();
-
-    /** Snapshots of the desk windows, also used as the image that follows the mouse on a drag. */
-    private final Map<Integer, Bitmap> mDeskThumbnails = new HashMap<>();
-
-    /** Drag layer that hosts the floating window while a desk window is dragged. */
-    @Nullable private ViewGroup mDeskDragLayerHost;
-    /** Floating snapshot that follows the mouse while dragging a window between desks. */
-    @Nullable private ViewGroup mDeskDragLayer;
-    @Nullable private ImageView mDeskDragView;
-    private int mDeskDragTaskId = INVALID_TASK_ID;
-    private int mDeskDragTargetDeskId = DeskCardView.INVALID_DESK_ID;
-    private float mDeskDragScale = 1f;
-    private float mDeskDragMinScale = 0.3f;
-    /** Screen Y the drag started at; the dragged window is drawn at scale 1 there. */
-    private float mDeskDragStartY;
-
-    /** Window hidden while it is being dragged; only the floating snapshot is shown. */
-    @Nullable private View mDeskDragSourceView;
-
-    /** Task groups of the last applied load plan, the model the desk strip is built from. */
-    private final List<GroupTask> mLastTaskGroups = new ArrayList<>();
-
-    /** Whether the shell currently allows creating another desk. */
-    private boolean mCanCreateDesks;
-
-    /** Set while a desk creation requested from the strip is waiting for its callback. */
-    private boolean mDeskCreationRequested;
-
-    /** Desk the user selected in the strip while overview was open, or {@link #INACTIVE_DESK_ID}. */
-    private int mDeskSelectedInStrip = INACTIVE_DESK_ID;
-
-    /** Fullscreen window the user selected in the strip, or {@link #INVALID_TASK_ID}. */
-    private int mFullscreenSelectedInStrip = INVALID_TASK_ID;
-
-    /** Task rect of a fullscreen window page in the desk overview, recomputed per layout. */
-    private final Rect mLastComputedFullscreenTaskSize = new Rect();
-
-    /** Fullscreen task currently presented at the stage rect in overview, or {@link #INVALID_TASK_ID}. */
-    private int mOverviewPresentedTaskId = INVALID_TASK_ID;
-
-    /** Page currently drawn as a live tile (its snapshot replaced by the real window), or -1. */
-    private int mLiveTilePageTaskId = INVALID_TASK_ID;
-
-    /** Snapshot card drawn at the stage rect for the fullscreen window that is on screen. */
-
-    /** Set while a window is being moved between desks, to keep overview open. */
-    private boolean mDeskMoveInProgress;
-
-    private long mSuppressDeskCloseUntil = 0;
-
-    /** Guards against scheduling the page visibility update more than once. */
-    private boolean mDeskVisibilityUpdateScheduled;
-    /** 进入概览那一刻 shell 报告的前台桌面/全屏窗口，数据到齐后用它决定当前页。 */
-    private int mPendingFrontDeskId = INACTIVE_DESK_ID;
-    private int mPendingFrontTaskId = INVALID_TASK_ID;
-    /** 还剩几次 applyLoadPlan 可以尝试定位前台窗口（防止永远等不到）。 */
-    private int mPendingFrontAttempts = 0;
-
-    /** 判断"最近窗口"时给可见任务加的权重，让可见窗口排在仅时间更新的窗口之前。 */
-    private static final long VISIBLE_RECENCY_BOOST = 1_000_000_000_000L;
-
-    /** 上一次离开概览时进入的桌面；再次打开概览时它就是"来源桌面"。 */
-    private int mLastExitedDeskId = INACTIVE_DESK_ID;
-
-    /** 上一次离开概览时进入的全屏窗口；从全屏应用打开概览时用它定位。 */
-    private int mLastExitedFullscreenTaskId = INVALID_TASK_ID;
-
-    /** 进入那个全屏窗口时所在的桌面：现在活动桌面还是它，说明用户仍停在这个全屏应用里。 */
-    private int mDeskBeforeFullscreenExit = INACTIVE_DESK_ID;
-
-    /** Page the desk overview wants to show once the page scrolls are ready. */
-    private int mPendingDeskStartPage = INVALID_PAGE;
-
-    /** Whether the desk overview state was already logged for this visit to overview. */
-    private boolean mDeskStateLoggedOnReveal;
-
-    // endregion
-
     private final Matrix mTmpMatrix = new Matrix();
 
     private int mTaskViewCount = 0;
@@ -1003,9 +888,6 @@ public abstract class RecentsView<
 
         mIsMultipleDesktopFrontendEnabled = mDesktopState.isDesktopModeSupportedOnDisplay(
                 mContainer.getDisplay());
-        // Let the overview state machines know before the first transition can run, so the settled
-        // layout and the gesture animations agree on whether a single desk or a grid is shown.
-        DeskOverview.setDeskModeSupported(mIsMultipleDesktopFrontendEnabled);
         if (mIsMultipleDesktopFrontendEnabled) {
             mAddDesktopButton = (AddDesktopButton) LayoutInflater.from(context).inflate(
                     R.layout.overview_add_desktop_button, this, false);
@@ -1018,14 +900,12 @@ public abstract class RecentsView<
             });
 
             // Update its visibility based on whether we can create a desk or not.
-            mCanCreateDesks = mDesktopVisibilityController.getCanCreateDesks().getValue();
-            mUtils.onCanCreateDesksChanged(mCanCreateDesks);
+            mUtils.onCanCreateDesksChanged(
+                    mDesktopVisibilityController.getCanCreateDesks().getValue());
             ViewEx.registerLifecycleTask(this,
                     () -> mDesktopVisibilityController.getCanCreateDesks().forEach(
                             mContainer.getUiExecutor(), b -> {
-                                mCanCreateDesks = b;
                                 mUtils.onCanCreateDesksChanged(b);
-                                syncDeskStrip();
                                 return Unit.INSTANCE;
                             }));
         }
@@ -1040,7 +920,7 @@ public abstract class RecentsView<
                 5 /* max size */, desktopViewPoolInitialSize);
 
         setOrientationHandler(mOrientationState.getOrientationHandler());
-        mIsRtl = shouldUseRtlLayout();
+        mIsRtl = getPagedOrientationHandler().getRecentsRtlSetting(getResources());
         setLayoutDirection(mIsRtl ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         mSplitPlaceholderSize = getResources().getDimensionPixelSize(
                 R.dimen.split_placeholder_size);
@@ -1236,9 +1116,6 @@ public abstract class RecentsView<
         if (mIsMultipleDesktopFrontendEnabled) {
             mDesktopVisibilityController.registerDesktopVisibilityListener(mUtils);
         }
-        syncDeskStrip();
-        updateDeskPageVisibility();
-        updateFullscreenPagePresentation();
     }
 
     @Override
@@ -1475,18 +1352,10 @@ public abstract class RecentsView<
                 }
             });
             if (mUtils.isTaskLaunchingInFreeFromWindow(taskId, apps)) {
-                // 从 desk 条把窗口拖到另一个 desk 时，shell 会以 freeform 的方式应用这次变更。
-                // 如果按"freeform 启动"处理就会 returnToDesktop() 把概览关掉 —— 用户只是想
-                // 换个 desk 放窗口，拖动会话期间必须留在概览里。
-                if (shouldSuppressDeskAutoClose()) {
-                    Log.d(TAG, "launchSideTaskInLiveTileMode - window move in progress,"
-                            + " keeping overview open");
-                } else {
-                    Log.d(TAG,
-                            "launchSideTaskInLiveTileMode - return to desktop due to freeform task "
-                                    + "launching");
-                    returnToDesktop();
-                }
+                Log.d(TAG,
+                        "launchSideTaskInLiveTileMode - return to desktop due to freeform task "
+                                + "launching");
+                returnToDesktop();
             }
         } else {
             TaskViewUtils.composeRecentsLaunchAnimator(anim, taskView, apps, wallpaper, nonApps,
@@ -1697,26 +1566,6 @@ public abstract class RecentsView<
         if (toRecentsState(getStateManager().getState()) == RecentsState.DEFAULT) {
             InteractionJankMonitorWrapper.begin(/* view= */ this, Cuj.CUJ_RECENTS_SCROLLING);
         }
-        // The running window is shown through the live tile hole of its page. As soon as the pages
-        // start moving that hole would let the window behind the launcher flash through, so fall
-        // back to the snapshot until the pages settle again.
-        updateLiveTileForCurrentPage();
-    }
-
-    /**
-     * Keeps the live tile hole only on the page that is on screen: with the hole visible on an
-     * off-screen page, the window behind the launcher shows through it while the pages slide.
-     */
-    private void updateLiveTileForCurrentPage() {
-        if (!isDeskOverviewMode()) {
-            return;
-        }
-        TaskView running = getRunningTaskView();
-        if (running == null) {
-            return;
-        }
-        boolean onScreen = getTaskViewAt(mCurrentPage) == running && mScroller.isFinished();
-        setRunningTaskViewShowScreenshot(!onScreen);
     }
 
     @Override
@@ -1727,19 +1576,6 @@ public abstract class RecentsView<
             mActionsView.updateDisabledFlags(OverviewActionsView.DISABLED_SCROLLING, false);
         }
         InteractionJankMonitorWrapper.end(Cuj.CUJ_RECENTS_SCROLLING);
-        // The current desk may have changed by swiping, keep the strip in sync. Only do this while
-        // overview is actually open: the page snapping done while leaving overview must not
-        // overwrite the desk the user selected.
-        if (isDeskOverviewMode() && mOverviewStateEnabled) {
-            mDeskSelectedInStrip = getCurrentDeskId();
-        }
-        logDesk("翻页停稳", "");
-        syncDeskStrip();
-        updateDeskPageVisibility();
-        updateLiveTileForCurrentPage();
-        updateFullscreenPagePresentation();
-        updateOverviewFullscreenPresentation();
-        logDeskOverviewState("pageEnd");
     }
 
     @Override
@@ -1765,16 +1601,6 @@ public abstract class RecentsView<
     @Override
     protected boolean shouldIgnoreMouseClickAndDrag(MotionEvent ev) {
         return !shouldAllowDrag(ev);
-    }
-
-    @Override
-    public boolean onGenericMotionEvent(MotionEvent event) {
-        if (isDeskOverviewMode() && event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
-            // The mouse wheel does not page between desks: the desk strip is the only way to switch
-            // desks, so a wheel event must never change what is on screen.
-            return true;
-        }
-        return super.onGenericMotionEvent(event);
     }
 
     @Override
@@ -1976,63 +1802,6 @@ public abstract class RecentsView<
         return super.isPageScrollsInitialized() && mLoadPlanEverApplied;
     }
 
-    /**
-     * Reorders the pages so that they follow the desk strip: desks by desk id, fullscreen windows
-     * slotted in between them by recency (the order {@link DeskStripModel#build} produces).
-     *
-     * The returned list is in "page creation order": {@link #applyLoadPlan} adds the pages back to
-     * front, so it is the strip order reversed.
-     */
-    private List<GroupTask> orderLikeDeskStrip(List<GroupTask> taskGroups) {
-        DeviceProfile dp = mContainer.getDeviceProfile();
-        List<DeskCardInfo> modelCards = DeskStripModel.build(mLastTaskGroups, getDisplayId(),
-                dp.getDeviceProperties().getWidthPx(), dp.getDeviceProperties().getHeightPx());
-        if (modelCards.isEmpty()) {
-            return taskGroups;
-        }
-        // The page order is defined here, not in the model: desks ascending by desk id (ids grow
-        // with creation, so the oldest desk is first and a new one is appended at the end), then
-        // the fullscreen windows in model order.
-        List<DeskCardInfo> cards = new ArrayList<>(modelCards.size());
-        List<DeskCardInfo> deskCards = new ArrayList<>();
-        List<DeskCardInfo> fullscreenCards = new ArrayList<>();
-        for (DeskCardInfo card : modelCards) {
-            if (card.isFullscreenWindow()) {
-                fullscreenCards.add(card);
-            } else {
-                deskCards.add(card);
-            }
-        }
-        deskCards.sort((first, second) -> Integer.compare(first.deskId, second.deskId));
-        cards.addAll(deskCards);
-        cards.addAll(fullscreenCards);
-        List<GroupTask> stripOrder = new ArrayList<>(taskGroups.size());
-        List<GroupTask> remaining = new ArrayList<>(taskGroups);
-        for (DeskCardInfo card : cards) {
-            for (int i = 0; i < remaining.size(); i++) {
-                GroupTask group = remaining.get(i);
-                boolean match;
-                if (card.isFullscreenWindow()) {
-                    match = group instanceof SingleTask
-                            && group.containsTask(card.fullscreenTaskId);
-                } else {
-                    match = group instanceof DesktopTask desktopTask
-                            && desktopTask.getDeskId() == card.deskId;
-                }
-                if (match) {
-                    stripOrder.add(group);
-                    remaining.remove(i);
-                    break;
-                }
-            }
-        }
-        // Groups the strip does not know about keep their relative order at the end.
-        stripOrder.addAll(remaining);
-        Log.d(TAG, "orderLikeDeskStrip - strip=" + cards.stream().map(DeskCardInfo::getItemKey)
-                .toList() + " pages=" + stripOrder.stream().map(GroupTask::toString).toList());
-        return stripOrder;
-    }
-
     protected void applyLoadPlan(List<GroupTask> taskGroups, int taskListChangeId) {
         if (mPendingAnimation != null) {
             final List<GroupTask> finalTaskGroups = taskGroups;
@@ -2052,12 +1821,6 @@ public abstract class RecentsView<
             mLoadPlanEverApplied = true;
             mPageScrolls = null;
         }
-        // Keep the full desk model: the desk strip renders every desk even though overview only
-        // instantiates a page per desk anyway, and the model is needed for the miniatures.
-        mLastTaskGroups.clear();
-        if (taskGroups != null) {
-            mLastTaskGroups.addAll(taskGroups);
-        }
         if (taskGroups == null || taskGroups.isEmpty()) {
             removeAllTaskViews();
             onTaskStackUpdated();
@@ -2067,7 +1830,6 @@ public abstract class RecentsView<
             if (isPageScrollsInitialized()) {
                 onPageScrollsInitialized();
             }
-            syncDeskStrip();
             return;
         }
 
@@ -2127,15 +1889,7 @@ public abstract class RecentsView<
         // Move Desktop Tasks to the end of the list
         taskGroups = mUtils.sortDesktopTasksToFront(taskGroups);
 
-        // The carousel has to follow the order of the desk strip, otherwise the miniatures and the
-        // pages disagree about where a desk or a fullscreen window sits.
-        if (isDeskOverviewMode()) {
-            taskGroups = orderLikeDeskStrip(taskGroups);
-        }
-
-        // In the desk overview the "+" affordance lives in the desk strip, so the add button is not
-        // a page of the carousel.
-        if (mAddDesktopButton != null && !isDeskOverviewMode()) {
+        if (mAddDesktopButton != null) {
             // Add `mAddDesktopButton` as the first child.
             addView(mAddDesktopButton);
         }
@@ -2143,12 +1897,7 @@ public abstract class RecentsView<
 
         // Add views as children based on whether it's grouped or single task. Looping through
         // taskGroups backwards populates the thumbnail grid from least recent to most recent.
-        // The desk overview is not a grid: its pages are added in strip order, so that page index
-        // and strip position agree.
-        boolean deskOrder = isDeskOverviewMode();
-        for (int i = deskOrder ? 0 : taskGroups.size() - 1;
-                deskOrder ? i < taskGroups.size() : i >= 0;
-                i += deskOrder ? 1 : -1) {
+        for (int i = taskGroups.size() - 1; i >= 0; i--) {
             GroupTask groupTask = taskGroups.get(i);
             boolean containsStagedTask = stagedTaskIdToBeRemoved != INVALID_TASK_ID
                     && groupTask.containsTask(stagedTaskIdToBeRemoved);
@@ -2191,12 +1940,6 @@ public abstract class RecentsView<
         traceEnd(Trace.TRACE_TAG_APP);
 
         addView(mClearAllButton);
-        if (isDeskOverviewMode()) {
-            // Desks are closed from the desk strip, so the desk overview never scrolls to the
-            // "clear all" page: keep it as the last page (the pager math expects it) but forbid
-            // scrolling to it, so swiping past the last desk stops there.
-            setDisallowScrollToClearAll(true);
-        }
 
         traceBegin(Trace.TRACE_TAG_APP, "RecentsView.applyLoadPlan.layouts");
         updateTaskSize();
@@ -2237,32 +1980,12 @@ public abstract class RecentsView<
             }
         } else if (previousFocusedPage != INVALID_PAGE) {
             targetPage = previousFocusedPage;
-        } else if (isDeskOverviewMode() && mContentAlpha > 0f && previousCurrentPage >= 0) {
-            // 概览已经真正显示时（例如刚把一个窗口移到别的桌面而触发刷新），保持用户正在看的
-            // 那张卡。这里必须用 mContentAlpha 判断："状态已切成 OVERVIEW" 在首次进入时也是 true，
-            // 但那时页面还没重建、mCurrentAlpha 还是 0，用它会把页锁在退出后残留的旧页上。
-            targetPage = Math.max(0, Math.min(previousCurrentPage, getChildCount() - 1));
         } else {
-            if (isDeskOverviewMode()) {
-                // The desk overview chooses the page of the window the user comes from itself: the
-                // default resolution goes through the last focused desk view, which lands on a desk
-                // even when overview was opened from a fullscreen window.
-                targetPage = getDeskOverviewStartPage(newRunningTaskView);
-            }
-            if (targetPage == -1) {
-                targetPage = indexOfChild(mUtils.getExpectedCurrentTask(newRunningTaskView));
-            }
+            targetPage = indexOfChild(mUtils.getExpectedCurrentTask(newRunningTaskView));
         }
         if (targetPage != -1 && mCurrentPage != targetPage) {
-            mPendingDeskStartPage = targetPage;
-            applyPendingDeskStartPage();
-        }
-        if (isDeskOverviewMode()) {
-            logDesk("起始页", "目标页=" + targetPage);
-            Log.d(TAG, "applyLoadPlan - target page " + targetPage + " next=" + mNextPage
-                    + " previousFocused=" + previousFocusedPage
-                    + " previousCurrent=" + previousCurrentPage
-                    + " current=" + mCurrentPage);
+            int finalTargetPage = targetPage;
+            runOnPageScrollsInitialized(() -> setCurrentPage(finalTargetPage));
         }
 
         traceBegin(Trace.TRACE_TAG_APP, "RecentsView.applyLoadPlan.cleanupStates");
@@ -2276,36 +1999,15 @@ public abstract class RecentsView<
 
         mAppliedTaskListChangeId = taskListChangeId;
         resetTaskVisuals();
-        // A load plan creates brand new desk views. Re-attach the live remote targets to them and
-        // re-apply the explode progress the current state already settled on: a fresh
-        // DesktopTaskView starts with a progress of 0, which means "show every window at its
-        // coordinates on the desktop" and lays the windows of the desk card out across the whole
-        // screen instead of inside the card. The state machine only applies the progress on state
-        // changes, so without this every reload while overview is showing (e.g. right after a
-        // window moved to another desk) scatters the windows of the current desk.
-        if (mEnableDrawingLiveTile && mRemoteTargetHandles != null) {
-            for (TaskView taskView : getTaskViews()) {
-                if (taskView instanceof DesktopTaskView desktopTaskView) {
-                    desktopTaskView.setRemoteTargetHandles(mRemoteTargetHandles);
-                }
-            }
-        }
-        applyPendingFrontItem();
-        mUtils.setDeskExplodeProgress(mUtils.getDeskExplodeProgress());
-        updateFullscreenPagePresentation();
         onTaskStackUpdated();
         updateEnabledOverlays();
         if (isPageScrollsInitialized()) {
             onPageScrollsInitialized();
         }
-        applyPendingDeskStartPage();
         traceEnd(Trace.TRACE_TAG_APP);
 
         // applyLoadPlan end trace
         traceEnd(Trace.TRACE_TAG_APP);
-        syncDeskStrip();
-        updateDeskPageVisibility();
-        updateFullscreenPagePresentation();
     }
 
     private boolean isModal() {
@@ -2442,11 +2144,6 @@ public abstract class RecentsView<
                 dp.getDeviceProperties().isLargeScreen());
         setPageSpacing(dp.getOverviewProfile().getPageSpacing());
 
-        DeskStripView strip = getDeskStrip();
-        if (strip != null) {
-            strip.setTopInset(getDeskStripTopInset());
-        }
-
         // Propagate DeviceProfile change event.
         runActionOnRemoteHandles(
                 remoteTargetHandle -> remoteTargetHandle.getTaskViewSimulator().setDp(dp));
@@ -2461,27 +2158,12 @@ public abstract class RecentsView<
         updateOrientationHandler(true);
     }
 
-    /**
-     * Whether the carousel runs right to left.
-     *
-     * Landscape recents reverse the carousel direction, but the desk overview keeps it LTR: its page
-     * order has to match the desk strip, which is a plain horizontal list ordered by desk number.
-     * Without this page 0 sits on the right, the strip order mirrors it and the selected miniature
-     * points at a different card than the one on screen.
-     */
-    private boolean shouldUseRtlLayout() {
-        if (isDeskOverviewMode()) {
-            return false;
-        }
-        return getPagedOrientationHandler().getRecentsRtlSetting(getResources());
-    }
-
     private void updateOrientationHandler(boolean forceRecreateDragLayerControllers) {
         // Handle orientation changes.
         RecentsPagedOrientationHandler oldOrientationHandler = getPagedOrientationHandler();
         setOrientationHandler(mOrientationState.getOrientationHandler());
 
-        mIsRtl = shouldUseRtlLayout();
+        mIsRtl = getPagedOrientationHandler().getRecentsRtlSetting(getResources());
         setLayoutDirection(mIsRtl
                 ? View.LAYOUT_DIRECTION_RTL
                 : View.LAYOUT_DIRECTION_LTR);
@@ -2532,34 +2214,12 @@ public abstract class RecentsView<
     private void updateSizeAndPadding() {
         DeviceProfile dp = mContainer.getDeviceProfile();
         getTaskSize(mLastComputedTaskSize);
-        // A fullscreen window page is shown smaller than a desk, centred on the desk stage.
-        DeskOverview.getFullscreenTaskSize(getContext(), mLastComputedTaskSize,
-                mLastComputedFullscreenTaskSize);
-        if (isDeskOverviewMode()) {
-            Log.d(TAG, "updateSizeAndPadding - desk=" + mLastComputedTaskSize
-                    + " fullscreen=" + mLastComputedFullscreenTaskSize);
-        }
         mTaskWidth = mLastComputedTaskSize.width();
         mTaskHeight = mLastComputedTaskSize.height();
-        if (isDeskOverviewMode()) {
-            // 相邻页要完全落在屏幕外：页宽 + 间距 = 屏幕宽 - 左边距，否则下一页会从右边缘露出来。
-            setPageSpacing(Math.max(
-                    dp.getOverviewProfile().getPageSpacing(),
-                    dp.getDeviceProperties().getWidthPx() - mLastComputedTaskSize.right));
-        }
-        if (isDeskOverviewMode() && DeskOverview.FULL_BLEED_FULLSCREEN) {
-            // Pages are not limited to the desk stage: a fullscreen window page has to be able to
-            // fill the screen, so the pager keeps no padding at all. The system insets are not
-            // needed here either - they are what shifted the pages to the right by the inset.
-            setPadding(0, 0, 0, 0);
-        } else {
-            setPadding(mLastComputedTaskSize.left - mInsets.left,
-                    mLastComputedTaskSize.top - mInsets.top,
-                    dp.getDeviceProperties().getWidthPx() - mInsets.right
-                            - mLastComputedTaskSize.right,
-                    dp.getDeviceProperties().getHeightPx() - mInsets.bottom
-                            - mLastComputedTaskSize.bottom);
-        }
+        setPadding(mLastComputedTaskSize.left - mInsets.left,
+                mLastComputedTaskSize.top - mInsets.top,
+                dp.getDeviceProperties().getWidthPx() - mInsets.right - mLastComputedTaskSize.right,
+                dp.getDeviceProperties().getHeightPx() - mInsets.bottom - mLastComputedTaskSize.bottom);
 
         mContainerInterface.calculateGridSize(dp, mLastComputedGridSize);
         mContainerInterface.calculateGridTaskSize(mContainer, dp, mLastComputedGridTaskSize,
@@ -2575,27 +2235,6 @@ public abstract class RecentsView<
     }
 
     /**
-     * With full bleed pages the pager has no stage padding, but it still lays pages out from the
-     * padding edge, so a page narrower than the screen (a desk card) would sit on the left. This
-     * returns the offset that centres the page on screen.
-     */
-    private float getPageCenterOffset(TaskView taskView) {
-        if (!DeskOverview.FULL_BLEED_FULLSCREEN || !isDeskOverviewMode()) {
-            return 0f;
-        }
-        // The pager starts the pages at "padding + insets". Padding is 0 in this mode but the
-        // insets are not, so they have to be cancelled for a screen sized page to start at 0.
-        float shift = -mInsets.left;
-        ViewGroup.LayoutParams lp = taskView.getLayoutParams();
-        if (lp != null && lp.width > 0) {
-            int viewportWidth = mContainer.getDeviceProfile().getDeviceProperties().getWidthPx()
-                    - mInsets.left - mInsets.right;
-            shift += Math.max(0, viewportWidth - lp.width) / 2f;
-        }
-        return shift;
-    }
-
-    /**
      * Updates TaskView scaling and translation required to support variable width.
      */
     protected void updateTaskSize() {
@@ -2604,48 +2243,9 @@ public abstract class RecentsView<
         }
 
         float accumulatedTranslationX = 0;
-        boolean resizedFullscreenPage = false;
         for (TaskView taskView : getTaskViews()) {
-            if (isDeskOverviewMode() && !(taskView instanceof DesktopTaskView)) {
-                // A fullscreen window page must not be treated as a grid tile: the grid box makes
-                // TaskView apply the grid scale (2.37x here), which resizes the window inside the
-                // card. Passing the task rect as the grid rect keeps the scale at 1.
-                taskView.updateTaskSize(mLastComputedTaskSize, mLastComputedTaskSize);
-            } else {
-                taskView.updateTaskSize(mLastComputedTaskSize, mLastComputedGridTaskSize);
-            }
-            if (isDeskOverviewMode()) {
-                // All pages are screen sized, so the pager needs no stage padding to centre them.
-                // A desk keeps its own stage rect inside the page: DesktopTaskView positions its
-                // windows with mLastComputedTaskSize.left/top as the page origin.
-                int targetWidth = mLastComputedTaskSize.width();
-                int targetHeight = mLastComputedTaskSize.height();
-                if (DeskOverview.FULL_BLEED_FULLSCREEN) {
-                    DeviceProfile dp = mContainer.getDeviceProfile();
-                    targetWidth = dp.getDeviceProperties().getWidthPx()
-                            - mInsets.left - mInsets.right;
-                    targetHeight = dp.getDeviceProperties().getHeightPx()
-                            - mInsets.top - mInsets.bottom;
-                }
-                ViewGroup.LayoutParams lp = taskView.getLayoutParams();
-                if (lp != null && (lp.width != targetWidth || lp.height != targetHeight)) {
-                    lp.width = targetWidth;
-                    lp.height = targetHeight;
-                    taskView.setLayoutParams(lp);
-                    resizedFullscreenPage = true;
-                }
-                if (!(taskView instanceof DesktopTaskView)) {
-                    // Frameless, like the desk cards: no hover/focus border and no close affordance.
-                    taskView.setBorderEnabled(false);
-                    taskView.setDismissButtonSuppressed(true);
-                }
-                if (DeskOverview.FULL_BLEED_FULLSCREEN) {
-                    Log.d(TAG, "updateTaskSize - page "
-                            + taskView.getClass().getSimpleName() + " " + targetWidth + "x"
-                            + targetHeight + " adjust=" + taskView.getSizeAdjustment(true));
-                }
-            }
-            taskView.setNonGridTranslationX(accumulatedTranslationX + getPageCenterOffset(taskView));
+            taskView.updateTaskSize(mLastComputedTaskSize, mLastComputedGridTaskSize);
+            taskView.setNonGridTranslationX(accumulatedTranslationX);
             // Compensate space caused by TaskView scaling.
             float widthDiff =
                     taskView.getLayoutParams().width * (1 - taskView.getNonGridScale());
@@ -2661,12 +2261,6 @@ public abstract class RecentsView<
         }
 
         updateGridProperties();
-        updateFullscreenPagePresentation();
-        if (resizedFullscreenPage) {
-            // The page changed size, so the scroll offsets computed from the old size no longer put
-            // it in the middle: recompute them once the new layout is applied.
-            post(this::updateScrollSynchronously);
-        }
     }
 
     public void getTaskSize(Rect outRect) {
@@ -2707,11 +2301,8 @@ public abstract class RecentsView<
         int primaryScroll = getPagedOrientationHandler().getPrimaryScroll(this);
         int selectedPageScroll = getScrollForPage(selectedPage);
         boolean isTopRow = mTopRowIdSet.contains(taskView.getTaskViewId());
-        Rect size =
-                taskView.isGridTask()
-                        ? mLastComputedGridTaskSize
-                        : mLastComputedTaskSize;
-        Rect outRect = new Rect(size);
+        Rect outRect = new Rect(
+                taskView.isGridTask() ? mLastComputedGridTaskSize : mLastComputedTaskSize);
         outRect.offset(
                 -(primaryScroll - (selectedPageScroll + getOffsetFromScrollPosition(selectedPage))),
                 (int) (showAsGrid() && !isTopRow ? mTopBottomRowHeightDiff : 0));
@@ -3262,12 +2853,7 @@ public abstract class RecentsView<
         boolean runningTaskTileHidden = mRunningTaskTileHidden;
         setCurrentTask(runningTaskViewId);
 
-        if (!isDeskOverviewMode()) {
-            // 非 desk 概览：把"running task"的页滚到中间。
-            // desk 概览里 running task 可能是一个 desk 页，这条会把用户刚切到的全屏页顶掉，
-            // 页的位置由 applyLoadPlan / 起始页逻辑决定，所以这里不跳。
-            runOnPageScrollsInitialized(() -> setCurrentPage(getRunningTaskIndex()));
-        }
+        runOnPageScrollsInitialized(() -> setCurrentPage(getRunningTaskIndex()));
         setRunningTaskViewShowScreenshot(false);
         setRunningTaskHidden(runningTaskTileHidden);
         // Update task size after setting current task.
@@ -3286,7 +2872,6 @@ public abstract class RecentsView<
         if (mRunningTaskViewId != -1) {
             // Reset the state on the old running task view
             setTaskIconVisible(true);
-            // 与 onRecentsAnimationComplete() 一致：desk 概览始终用快照。
             setRunningTaskViewShowScreenshot(true);
             setRunningTaskHidden(false);
         }
@@ -3677,11 +3262,6 @@ public abstract class RecentsView<
      * @param gridProgress 0 = carousel; 1 = 2 row grid.
      */
     private void setGridProgress(float gridProgress) {
-        if (isDeskOverviewMode()) {
-            // Defensive: the state machines already report that the desk overview is not a grid,
-            // but a stale value must never move the desk card into a grid slot.
-            gridProgress = 0f;
-        }
         mGridProgress = gridProgress;
 
         for (TaskView taskView : getTaskViews()) {
@@ -3947,16 +3527,6 @@ public abstract class RecentsView<
 
     @UiThread
     public void dismissTask(int taskId, boolean removeTask) {
-        // Reflect the closing window in the desk strip right away, then refresh the desk model:
-        // closing a window does not necessarily change the shell's task list id, so without the
-        // forced refresh the strip would keep showing the window that is already gone.
-        if (isDeskOverviewMode()) {
-            DeskStripView strip = getDeskStrip();
-            if (strip != null) {
-                strip.removeWindowLocally(taskId);
-            }
-            postDelayed(this::reloadDeskData, DESK_MOVE_REFRESH_DELAY_MS);
-        }
         mDismissUtils.dismissTask(taskId, removeTask);
     }
 
@@ -3978,265 +3548,15 @@ public abstract class RecentsView<
         mContainer.getStatsLogManager().logger().log(LAUNCHER_TASK_CLEAR_ALL);
     }
 
-    /**
-     * Starts dragging a window of the desk that is on screen.
-     *
-     * The dragged window follows the mouse as a static snapshot of its current frame (no live
-     * updates while dragging) and shrinks as the pointer approaches the desk strip, so it "fits"
-     * into the desk it is dropped on. Dropping on a desk thumbnail moves the window there.
-     *
-     * @return true when the drag started.
-     */
-    public boolean startDeskWindowDrag(int taskId, View sourceView, float screenX, float screenY) {
-        DeskStripView strip = getDeskStrip();
-        ViewGroup dragLayer = getDragLayer();
-        if (!isDeskOverviewMode() || strip == null || dragLayer == null) {
-            Log.d(TAG, "startDeskWindowDrag - unavailable strip=" + strip + " dragLayer="
-                    + dragLayer);
-            return false;
-        }
-        endDeskWindowDrag();
-        // The image that follows the mouse is the window's last content frame. The task snapshot
-        // the strip already loaded is preferred: it is a plain bitmap, while drawing the task view
-        // into a software canvas fails as soon as its content is a hardware bitmap.
-        Bitmap snapshot = mDeskThumbnails.get(taskId);
-        if (snapshot == null || snapshot.isRecycled()) {
-            snapshot = captureView(sourceView);
-        }
-        Log.d(TAG, "startDeskWindowDrag - task=" + taskId + " snapshot="
-                + (snapshot != null ? snapshot.getWidth() + "x" + snapshot.getHeight() : "null"));
-        ImageView dragView = new ImageView(getContext());
-        dragView.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        if (snapshot != null && !snapshot.isRecycled()) {
-            dragView.setImageBitmap(snapshot);
-        } else {
-            // Never let the drag be invisible: show a translucent plate until a snapshot exists.
-            GradientDrawable placeholder = new GradientDrawable();
-            placeholder.setColor(0xCC3A3F4B);
-            placeholder.setCornerRadius(getResources().getDisplayMetrics().density * 12f);
-            dragView.setImageDrawable(placeholder);
-        }
-        dragView.setElevation(getResources().getDisplayMetrics().density * 8f);
-        // The floating image is the size the window has on screen, so scale 1 is exactly the
-        // window size and it never grows past it.
-        int width = sourceView.getWidth();
-        int height = sourceView.getHeight();
-        if (width <= 0 || height <= 0) {
-            width = Math.round(320 * getResources().getDisplayMetrics().density);
-            height = Math.round(200 * getResources().getDisplayMetrics().density);
-        }
-        dragLayer.addView(dragView, new ViewGroup.LayoutParams(width, height));
-
-        mDeskDragLayer = dragLayer;
-        mDeskDragView = dragView;
-        mDeskDragTaskId = taskId;
-        mDeskDragTargetDeskId = DeskCardView.INVALID_DESK_ID;
-        // The original window is hidden while it is being dragged: only the floating snapshot is
-        // visible until the window is dropped on a desk.
-        mDeskDragSourceView = sourceView;
-        sourceView.setVisibility(View.INVISIBLE);
-        // The floating image scales with the vertical distance travelled from the grab point:
-        // smaller while moving up towards the strip, bigger (up to the window size) moving down.
-        mDeskDragStartY = screenY;
-        float cardHeight = getResources().getDimensionPixelSize(R.dimen.desk_strip_card_height);
-        mDeskDragMinScale = height > 0 ? Math.min(1f, cardHeight * 1.15f / height) : 0.3f;
-        mDeskDragScale = DESK_DRAG_START_SCALE;
-        strip.beginExternalWindowDrag();
-        updateDeskWindowDrag(screenX, screenY);
-        return true;
-    }
-
-    /** Moves the dragged window with the pointer and tracks the desk under it. */
-    public void updateDeskWindowDrag(float screenX, float screenY) {
-        ImageView dragView = mDeskDragView;
-        ViewGroup dragLayer = mDeskDragLayer;
-        if (dragView == null || dragLayer == null) {
-            return;
-        }
-        float targetScale = computeDeskDragScale(screenY);
-        // Ease towards the target so the shrink does not jump when the pointer moves fast.
-        mDeskDragScale += (targetScale - mDeskDragScale) * 0.35f;
-        int[] location = new int[2];
-        dragLayer.getLocationOnScreen(location);
-        float centerX = screenX - location[0];
-        float centerY = screenY - location[1];
-        dragView.setPivotX(dragView.getWidth() / 2f);
-        dragView.setPivotY(dragView.getHeight() / 2f);
-        dragView.setScaleX(mDeskDragScale);
-        dragView.setScaleY(mDeskDragScale);
-        dragView.setX(centerX - dragView.getWidth() / 2f);
-        dragView.setY(centerY - dragView.getHeight() / 2f);
-        if (mDeskStrip != null) {
-            mDeskDragTargetDeskId = mDeskStrip.updateExternalWindowDrag(screenX, screenY);
-        }
-    }
-
-    /** Drops the dragged window on the desk under the pointer, if any. */
-    public void finishDeskWindowDrag(float screenX, float screenY) {
-        int taskId = mDeskDragTaskId;
-        int deskId = DeskCardView.INVALID_DESK_ID;
-        if (mDeskStrip != null) {
-            deskId = mDeskStrip.updateExternalWindowDrag(screenX, screenY);
-        }
-        endDeskWindowDrag();
-        if (taskId != INVALID_TASK_ID && deskId != DeskCardView.INVALID_DESK_ID) {
-            moveTaskToDeskFromStrip(taskId, deskId);
-        }
-    }
-
-    /** Cancels an in progress window drag. */
-    public void cancelDeskWindowDrag() {
-        endDeskWindowDrag();
-    }
-
-    private void endDeskWindowDrag() {
-        ImageView dragView = mDeskDragView;
-        if (dragView != null) {
-            // The bitmap belongs to the task snapshot cache (it is also drawn in the strip), so it
-            // must not be recycled here: just detach the view that shows it.
-            dragView.setImageDrawable(null);
-            if (mDeskDragLayer != null) {
-                mDeskDragLayer.removeView(dragView);
-            }
-        }
-        if (mDeskStrip != null) {
-            mDeskStrip.endExternalWindowDrag();
-        }
-        View sourceView = mDeskDragSourceView;
-        if (sourceView != null) {
-            // The window was hidden while it was being dragged; it is back on its desk (or has
-            // moved to another one) as soon as the drag ends.
-            sourceView.setVisibility(View.VISIBLE);
-            mDeskDragSourceView = null;
-        }
-        mDeskDragView = null;
-        mDeskDragLayer = null;
-        mDeskDragTaskId = INVALID_TASK_ID;
-        mDeskDragTargetDeskId = DeskCardView.INVALID_DESK_ID;
-        mDeskDragScale = 1f;
-    }
-
-    /**
-     * Scale the dragged window is drawn with, relative to the point the drag started at: it shrinks
-     * while moving up towards the desk strip (down to roughly the size of a desk thumbnail) and
-     * grows while moving down, up to the original size of the window and never past it.
-     */
-    private float computeDeskDragScale(float screenY) {
-        float travelled = screenY - mDeskDragStartY;
-        if (travelled < 0f) {
-            // Moving up: reach the minimum scale at the bottom edge of the desk strip.
-            DeskStripView strip = mDeskStrip;
-            float upSpan = Math.max(1f, mDeskDragStartY - getDeskStripBottomOnScreen(strip));
-            float progress = Math.min(1f, -travelled / upSpan);
-            return DESK_DRAG_START_SCALE -
-                (DESK_DRAG_START_SCALE - mDeskDragMinScale) * progress;
-        }
-        // Moving down: grow up to the original window size at the bottom of the screen.
-        int screenHeight = mContainer.getDeviceProfile().getDeviceProperties().getHeightPx();
-        float downSpan = Math.max(1f, screenHeight - mDeskDragStartY);
-        float progress = Math.min(1f, travelled / downSpan);
-        return DESK_DRAG_START_SCALE +
-            (DESK_DRAG_MAX_SCALE - DESK_DRAG_START_SCALE) * progress;
-    }
-
-    /** Y position of the bottom edge of the desk strip, or of the top of the screen. */
-    private float getDeskStripBottomOnScreen(@Nullable DeskStripView strip) {
-        if (strip == null) {
-            return 0f;
-        }
-        int[] location = new int[2];
-        strip.getLocationOnScreen(location);
-        return location[1] + strip.getHeight();
-    }
-
-    /** Snapshot of the given view, used as the image that follows the mouse. */
-    @Nullable
-    private static Bitmap captureView(View view) {
-        int width = view.getWidth();
-        int height = view.getHeight();
-        if (width <= 0 || height <= 0) {
-            return null;
-        }
-        try {
-            Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-            view.draw(new Canvas(bitmap));
-            return bitmap;
-        } catch (Throwable t) {
-            Log.w(TAG, "Unable to snapshot the dragged window", t);
-            return null;
-        }
-    }
-
-    /** @return the Launcher drag layer, which hosts the floating dragged window. */
-    @Nullable
-    private ViewGroup getDragLayer() {
-        if (mDeskDragLayerHost == null) {
-            View root = getRootView();
-            View candidate = root == null ? null : root.findViewById(R.id.drag_layer);
-            if (candidate instanceof ViewGroup group) {
-                mDeskDragLayerHost = group;
-            }
-        }
-        return mDeskDragLayerHost;
-    }
-
     private void createDesk() {
         SystemUiProxy.INSTANCE
                 .get(getContext())
                 .createDesk(mContainer.getDisplay().getDisplayId());
     }
 
-    /**
-     * Ctrl+Left/Right in the desk overview switches to the previous/next desk, exactly like
-     * clicking that desk's thumbnail in the strip. Without this, the key combination is either
-     * swallowed by the platform shortcut (see PhoneWindowManager) or pages the carousel, neither of
-     * which changes the desk.
-     *
-     * @return true when the event was consumed.
-     */
-    private boolean handleDeskSwitchShortcut(KeyEvent event) {
-        logDesk("快捷键切换桌面", "按键=" + event.getKeyCode());
-        if (!isDeskOverviewMode()) {
-            return false;
-        }
-        int keyCode = event.getKeyCode();
-        if (keyCode != KeyEvent.KEYCODE_DPAD_LEFT && keyCode != KeyEvent.KEYCODE_DPAD_RIGHT) {
-            return false;
-        }
-        if (!event.isCtrlPressed() || event.isAltPressed() || event.isShiftPressed()
-                || event.isMetaPressed()) {
-            return false;
-        }
-        if (event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() > 0) {
-            // Consume the up event and the auto repeats as well, so nothing else reacts to them.
-            return true;
-        }
-        List<DeskCardInfo> desks = buildDeskCardInfos();
-        int currentDeskId = getCurrentDeskId();
-        int index = -1;
-        for (int i = 0; i < desks.size(); i++) {
-            if (desks.get(i).deskId == currentDeskId) {
-                index = i;
-                break;
-            }
-        }
-        if (index < 0 || desks.size() < 2) {
-            return true;
-        }
-        int delta = keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1;
-        int targetIndex = (index + delta + desks.size()) % desks.size();
-        int targetDeskId = desks.get(targetIndex).deskId;
-        Log.d(TAG, "handleDeskSwitchShortcut - desk " + currentDeskId + " -> " + targetDeskId);
-        switchToDeskFromStrip(targetDeskId);
-        return true;
-    }
-
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         Log.d(TAG, "bella_launcher dispatchKeyEvent "+event.getKeyCode()  );
-        if (handleDeskSwitchShortcut(event)) {
-            return true;
-        }
         if (isHandlingTouch() || event.getAction() != KeyEvent.ACTION_DOWN
                 || getStateManager().isInTransition()) {
             return super.dispatchKeyEvent(event);
@@ -4330,7 +3650,6 @@ public abstract class RecentsView<
         } else if (!mFreezeViewVisibility) {
             setVisibility(INVISIBLE);
         }
-        updateDeskStripReveal();
         traceEnd(Trace.TRACE_TAG_APP);
     }
 
@@ -4356,7 +3675,6 @@ public abstract class RecentsView<
                 mActionsView.updateDisabledFlags(OverviewActionsView.DISABLED_SCROLLING, false);
             }
         }
-        updateDeskStripReveal();
     }
 
     @Override
@@ -5751,11 +5069,7 @@ public abstract class RecentsView<
                 + "- mRecentsAnimationController: " + mRecentsAnimationController
                 + ", mSideTaskLaunchCallback: " + mSideTaskLaunchCallback);
         // At this point, the recents animation is not running and if the animation was canceled
-        // by a display rotation then reset this state to show the screenshot. The desk overview
-        // keeps the live tile of the running window instead: its page punches a hole so the window
-        // behind the launcher is what the card shows.
-        // desk 概览始终使用快照：live tile 的"挖洞"会把 launcher 下面的窗口透出来，
-        // 卡片看起来就是半透明的。
+        // by a display rotation then reset this state to show the screenshot
         setRunningTaskViewShowScreenshot(true);
         // After we finish the recents animation, the current task id should be correctly
         // reset so that when the task is launched from Overview later, it goes through the
@@ -5947,255 +5261,6 @@ public abstract class RecentsView<
                 showAsFullscreen()));
     }
 
-
-    /**
-     * Fits the window of the fullscreen page on screen into its card, leaving the card around it
-     * visible - the same way a window sits inside a desk card.
-     *
-     * The window is drawn from the leash the launcher was handed when overview opened, so it is
-     * positioned with the same transform the desk windows use.
-     */
-    private void updateFullscreenPagePresentation() {
-        if (!DeskOverview.PRESENT_FULLSCREEN_WINDOW_IN_CARD) {
-            // The card shows the window's snapshot; moving the real window into it would make it
-            // show through the transparent parts of the launcher (see the flag documentation).
-            return;
-        }
-        if (!isDeskOverviewMode()) {
-            clearLiveTilePage();
-            return;
-        }
-        if (mRemoteTargetHandles == null) {
-            // The live tile is not available yet: the window keeps the transform it had, so it has
-            // to be re-applied once the handles show up (see the updateTaskSize() call).
-            Log.d(TAG, "updateFullscreenPagePresentation - no handles yet");
-            clearLiveTilePage();
-            return;
-        }
-        TaskView current = getTaskViewAt(getNextPage());
-        if (current == null || !isFullscreenOverviewTask(current)) {
-            clearLiveTilePage();
-            return;
-        }
-        int[] taskIds = current.getTaskIds();
-        if (taskIds.length != 1) {
-            return;
-        }
-        RemoteTargetHandle handle = RemoteTargetHandleUtilKt.getRemoteTargetHandle(
-                mRemoteTargetHandles, taskIds[0]);
-        if (handle == null) {
-            Log.d(TAG, "updateFullscreenPagePresentation - no handle for task " + taskIds[0]);
-            return;
-        }
-        int displayWidth = mContainer.getDeviceProfile().getDeviceProperties().getWidthPx();
-        int displayHeight = mContainer.getDeviceProfile().getDeviceProperties().getHeightPx();
-        Rect contentRect = getPageContentScreenRect(current);
-        if (contentRect.isEmpty()) {
-            Log.d(TAG, "updateFullscreenPagePresentation - empty content rect");
-            return;
-        }
-        // The simulator already maps the task's own content space (0,0 - displaySize) onto the
-        // page's content area, and it applies whatever transform is set here *before* that
-        // mapping (mMatrix.postConcat). Adding a screen-space transform therefore shrank the
-        // window a second time and pushed it down right - the window belongs where the simulator
-        // puts it, so no extra transform is needed.
-        handle.getTaskViewSimulator().setTaskRectTransform(null);
-        handle.getTaskViewSimulator().apply(handle.getTransformParams());
-        // 窗口已经被挪到卡片上，但页面默认画的是快照，会把实时窗口整个盖住：把这一页切成
-        // 活窗口，并按窗口中实际所在的位置挖洞。
-        updateLiveTileHole(taskIds[0], contentRect);
-        makePageLiveTile(taskIds[0]);
-        Log.d(TAG, "updateFullscreenPagePresentation - task " + taskIds[0]
-                + " display=" + displayWidth + "x" + displayHeight
-                + " content=" + contentRect);
-    }
-
-    /** Screen rect of [taskView]'s content area, i.e. the part of the card that shows the window. */
-    private Rect getPageContentScreenRect(TaskView taskView) {
-        View content = taskView.getTaskContentViews().length > 0
-                ? taskView.getTaskContentViews()[0] : taskView;
-        if (content.getWidth() <= 0 || content.getHeight() <= 0) {
-            return new Rect();
-        }
-        int[] location = new int[2];
-        content.getLocationOnScreen(location);
-        return new Rect(location[0], location[1],
-                location[0] + content.getWidth(), location[1] + content.getHeight());
-    }
-
-    /** Makes [taskId]'s page draw as a live tile, once per page. */
-    private void makePageLiveTile(int taskId) {
-        if (mLiveTilePageTaskId == taskId) {
-            return;
-        }
-        mLiveTilePageTaskId = taskId;
-        presentPageAsLiveTile(taskId);
-    }
-
-    /** Puts the pages back to snapshot rendering when no fullscreen page is on screen. */
-    private void clearLiveTilePage() {
-        if (mLiveTilePageTaskId == INVALID_TASK_ID) {
-            return;
-        }
-        mLiveTilePageTaskId = INVALID_TASK_ID;
-        clearLiveTilePresentation();
-    }
-
-    /**
-     * Whether this page shows a fullscreen window instead of a desk. In the desk overview those
-     * pages are drawn smaller, around 75% of the desk area, centred on screen.
-     */
-    private boolean isFullscreenOverviewTask(TaskView taskView) {
-        // Any page that is not a desk is a fullscreen window in the desk overview. The grid flag is
-        // deliberately ignored: the state asks for no grid, but a leftover grid flag on the view
-        // must not make the window fall back to a grid tile size.
-        return isDeskOverviewMode() && !(taskView instanceof DesktopTaskView);
-    }
-
-    /** Size of a fullscreen window page in the desk overview. */
-    private Rect getFullscreenOverviewTaskSize() {
-        if (mLastComputedFullscreenTaskSize.isEmpty()) {
-            DeskOverview.getFullscreenTaskSize(getContext(), mLastComputedTaskSize,
-                    mLastComputedFullscreenTaskSize);
-        }
-        return mLastComputedFullscreenTaskSize;
-    }
-
-    /**
-     * Presents the fullscreen window of the page that is on screen in the middle of the desk stage,
-     * and puts the previously presented one back to fullscreen.
-     *
-     * A fullscreen window covers the whole display, so overview asks the shell to turn it into a
-     * window at the stage rect while it is on screen; leaving overview restores it.
-     */
-    private void updateOverviewFullscreenPresentation() {
-        if (!mIsMultipleDesktopFrontendEnabled) {
-            return;
-        }
-        if (!DeskOverview.FULLSCREEN_OVERVIEW_PRESENTATION) {
-            // Presentation is off: clean up after a task presented by an earlier build.
-            restoreOverviewFullscreenWindow();
-            return;
-        }
-        int taskId = INVALID_TASK_ID;
-        if (isDeskOverviewMode() && mContentAlpha > 0f) {
-            TaskView current = getTaskViewAt(getNextPage());
-            if (current != null && isFullscreenOverviewTask(current)) {
-                int[] taskIds = current.getTaskIds();
-                if (taskIds.length == 1) {
-                    taskId = taskIds[0];
-                }
-            }
-        }
-        if (taskId == mOverviewPresentedTaskId) {
-            return;
-        }
-        Log.d(TAG, "updateOverviewFullscreenPresentation - current page=" + getNextPage()
-                + " taskId=" + taskId + " previous=" + mOverviewPresentedTaskId);
-        int previous = mOverviewPresentedTaskId;
-        mOverviewPresentedTaskId = taskId;
-        SystemUiProxy proxy = SystemUiProxy.INSTANCE.get(getContext());
-        if (previous != INVALID_TASK_ID) {
-            proxy.restoreTaskFromOverview(previous);
-            setPresentedPageHidden(previous, false);
-        }
-        if (taskId == INVALID_TASK_ID) {
-            // No fullscreen page on screen any more: the desk overview goes back to painting the
-            // snapshots of every page.
-            clearLiveTilePresentation();
-            return;
-        }
-        boolean presented = proxy.showTaskInOverview(taskId, getFullscreenOverviewTaskSize());
-        Log.d(TAG, "updateOverviewFullscreenPresentation - presenting task " + taskId
-                + " presented=" + presented);
-        // The page punches a hole exactly where the shell puts the window, so the window behind
-        // the launcher is what the card shows, with the frosted background around it.
-        TaskView presentedPage = getTaskViewByTaskId(taskId);
-        if (presentedPage != null) {
-            updateLiveTileHole(taskId, getPageContentScreenRect(presentedPage));
-        }
-        presentPageAsLiveTile(taskId);
-    }
-
-    /**
-     * Makes the page of the presented window draw itself as a live tile: it stops painting its
-     * snapshot and clears the rect the shell puts the window at, so the live window below the
-     * launcher is what the card shows. Every other page keeps painting its snapshot.
-     */
-    private void presentPageAsLiveTile(int taskId) {
-        TaskView page = getTaskViewByTaskId(taskId);
-        if (page == null) {
-            return;
-        }
-        mRecentsViewModel.setRunningTaskShowScreenshot(false);
-        mRecentsViewModel.updateRunningTask(page.getTaskIdSet());
-        // 不依赖 view model 的 live-tile 状态：直接把这一页的快照视图透明掉，窗口就只剩
-        // 下面那块真实 surface 可见。状态流会异步重发快照状态，单靠它会让卡片定格。
-        setPageSnapshotVisible(page, false);
-        Log.d(TAG, "presentPageAsLiveTile - page for task " + taskId + " is now a live tile");
-    }
-
-    /** Shows/hides the snapshot layer of [page] (the live window is what remains visible). */
-    private void setPageSnapshotVisible(TaskView page, boolean visible) {
-        for (View snapshot : page.getSnapshotViews()) {
-            snapshot.setAlpha(visible ? 1f : 0f);
-        }
-    }
-
-    /** Puts every page back to snapshot rendering, which is how the desk overview normally draws. */
-    private void clearLiveTilePresentation() {
-        mRecentsViewModel.setRunningTaskShowScreenshot(true);
-        setRunningTaskViewId(mRunningTaskViewId);
-        for (int i = 0; i < getChildCount(); i++) {
-            if (getChildAt(i) instanceof TaskView taskView) {
-                setPageSnapshotVisible(taskView, true);
-            }
-        }
-    }
-
-    /**
-     * Sets the live tile hole of [taskId]'s page to [screenRect] (screen coordinates), which is the
-     * page's content area: the hole is what lets the real window (which lives below the launcher)
-     * show through the page, so it has to cover exactly the part of the card that shows the window.
-     */
-    private void updateLiveTileHole(int taskId, Rect screenRect) {
-        TaskView taskView = getTaskViewByTaskId(taskId);
-        if (taskView == null || screenRect.isEmpty()) {
-            return;
-        }
-        View[] snapshots = taskView.getSnapshotViews();
-        if (snapshots.length == 0) {
-            return;
-        }
-        int[] location = new int[2];
-        snapshots[0].getLocationOnScreen(location);
-        Rect hole = new Rect(screenRect);
-        hole.offset(-location[0], -location[1]);
-        taskView.setLiveTileBounds(hole);
-        Log.d(TAG, "updateLiveTileHole - task=" + taskId + " screen=" + screenRect
-                + " snapshotOrigin=" + location[0] + "," + location[1] + " hole=" + hole);
-    }
-
-    /** Hides the copy of the window that overview would otherwise draw in its page. */
-    private void setPresentedPageHidden(int taskId, boolean hidden) {
-        TaskView taskView = getTaskViewByTaskId(taskId);
-        if (taskView != null) {
-            taskView.setAlpha(hidden ? 0f : 1f);
-        }
-    }
-
-    /** Puts a fullscreen window presented in overview back to its normal fullscreen state. */
-    private void restoreOverviewFullscreenWindow() {
-        int taskId = mOverviewPresentedTaskId;
-        if (taskId == INVALID_TASK_ID) {
-            return;
-        }
-        mOverviewPresentedTaskId = INVALID_TASK_ID;
-        SystemUiProxy.INSTANCE.get(getContext()).restoreTaskFromOverview(taskId);
-        setPresentedPageHidden(taskId, false);
-        clearLiveTilePresentation();
-    }
-
     public ClearAllButton getClearAllButton() {
         return mClearAllButton;
     }
@@ -6204,1001 +5269,6 @@ public abstract class RecentsView<
     public AddDesktopButton getAddDeskButton() {
         return mAddDesktopButton;
     }
-
-    // region desk switcher
-    //
-    // Overview shows a single desk at a time; the desk strip at the top of the screen is the only
-    // way to browse the desks. The strip is a sibling of this view in the Launcher layout, so it is
-    // resolved lazily from the view root and every model change on this view is pushed to it.
-
-    /**
-     * Whether overview is presenting virtual desktops one at a time. When this is on, the grid
-     * overview and the horizontal peek between pages are disabled; see {@link DeskOverview}.
-     */
-    public boolean isDeskOverviewMode() {
-        return mIsMultipleDesktopFrontendEnabled && DeskOverview.isEnabled();
-    }
-
-    /** Display this overview belongs to. */
-    public int getDisplayId() {
-        return mContainer.getDisplayId();
-    }
-
-    /**
-     * Desk currently shown in the centre of overview, or
-     * {@link DesktopVisibilityController#INACTIVE_DESK_ID} when the current page is not a desk.
-     */
-    public int getCurrentDeskId() {
-        TaskView taskView = getTaskViewAt(getNextPage());
-        if (taskView instanceof DesktopTaskView desktopTaskView) {
-            return desktopTaskView.getDeskId();
-        }
-        return INACTIVE_DESK_ID;
-    }
-
-    @Nullable
-    private DeskStripView getDeskStrip() {
-        if (mDeskStrip == null && mIsMultipleDesktopFrontendEnabled) {
-            View root = getRootView();
-            View candidate = root == null ? null : root.findViewById(R.id.desk_strip);
-            if (candidate instanceof DeskStripView strip) {
-                mDeskStrip = strip;
-                strip.setCallback(new DeskStripView.Callback() {
-                    @Override
-                    public void onDeskSelected(int deskId) {
-                        switchToDeskFromStrip(deskId);
-                    }
-
-                    @Override
-                    public void onFullscreenSelected(int taskId) {
-                        switchToFullscreenTaskFromStrip(taskId);
-                    }
-
-                    @Override
-                    public void onDeskCloseRequested(int deskId) {
-                        removeDeskFromStrip(deskId);
-                    }
-
-                    @Override
-                    public void onFullscreenCloseRequested(int taskId) {
-                        closeFullscreenFromStrip(taskId);
-                    }
-
-                    @Override
-                    public void onCreateDeskRequested() {
-                        createDeskFromStrip();
-                    }
-
-                    @Override
-                    public void onTaskDroppedOnDesk(int taskId, int deskId) {
-                        moveTaskToDeskFromStrip(taskId, deskId);
-                    }
-                });
-            }
-        }
-        return mDeskStrip;
-    }
-
-    /**
-     * Pushes the current desk model to the strip. Safe to call at any time: it is a no-op until the
-     * strip exists, and it never starts a transition by itself.
-     */
-    public void syncDeskStrip() {
-        DeskStripView strip = getDeskStrip();
-        if (strip == null) {
-            return;
-        }
-        if (!isDeskOverviewMode()) {
-            strip.setRevealProgress(0f);
-            return;
-        }
-        List<DeskCardInfo> items = buildDeskCardInfos();
-        strip.setTopInset(getDeskStripTopInset());
-        int deskCount = 0;
-        for (DeskCardInfo item : items) {
-            if (!item.isFullscreenWindow()) {
-                deskCount++;
-            }
-        }
-        strip.submit(items, getCurrentStripItemKey(), mCanCreateDesks, deskCount > 1);
-        if (isDeskOverviewMode()) {
-            StringBuilder order = new StringBuilder();
-            for (DeskCardInfo item : items) {
-                order.append(item.getItemKey() < 0 ? "全屏" + (-item.getItemKey())
-                        : "桌面" + item.getItemKey()).append(' ');
-            }
-            Log.d(TAG, "syncDeskStrip - 提交缩略图=[" + order.toString().trim() + "] 选中="
-                    + itemLabel(getCurrentStripItemKey()) + " 当前页=" + mCurrentPage);
-        }
-        updateDeskStripReveal();
-    }
-
-    @Override
-    protected void onPageScrollsInitialized() {
-        super.onPageScrollsInitialized();
-        // The pages have positions now: this is also the moment the desk overview can apply the
-        // start page it decided on while the pages were being created.
-        applyPendingDeskStartPage();
-    }
-
-    /**
-     * Applies the pending start page once the page positions are known. A one shot runnable is not
-     * enough: when the pages are already laid out it may never fire.
-     */
-    private void applyPendingDeskStartPage() {
-        if (mPendingDeskStartPage == INVALID_PAGE || !isPageScrollsInitialized()) {
-            return;
-        }
-        int page = mPendingDeskStartPage;
-        mPendingDeskStartPage = INVALID_PAGE;
-        Log.d(TAG, "applyPendingDeskStartPage - page " + page + " from " + mCurrentPage);
-        setCurrentPage(page);
-        updateDeskPageVisibility();
-        syncDeskStrip();
-    }
-
-    /**
-     * 概览打开时停在哪一页。
-     *
-     * 唯一判定条件：**从哪个桌面/全屏窗口进入 recents，就选中那个卡片**。
-     * 这个信息只有 shell 知道（前台窗口），launcher 自己在应用下面，任务列表里没有焦点信息，
-     * 所以这里直接问 shell：
-     *  - 前台是 desk 窗口 → 它的 deskId → 选中该桌面的卡片；
-     *  - 前台是全屏窗口 → 它的 taskId → 选中该全屏窗口的卡片。
-     *
-     * 只有旧版 SystemUI 拿不到前台窗口时（返回 -1），才退到"当前活动桌面"，再不行返回 -1。
-     */
-    private int getDeskOverviewStartPage(TaskView runningTaskView) {
-        SystemUiProxy proxy = SystemUiProxy.INSTANCE.get(getContext());
-        int frontDeskId = proxy.getFrontDeskId();
-        int frontTaskId = proxy.getFrontTaskId();
-        Log.d(TAG, "getDeskOverviewStartPage - 前台 desk=" + frontDeskId
-                + " task=" + frontTaskId);
-        // 优先用"手势带过来的那个任务"：它就是进入概览前在前台的应用，由手势自己携带，
-        // 不依赖 shell 记的前台窗口。从全屏应用进概览时，背后可能还有一次 desk 激活把 shell
-        // 记的前台窗口冲成某个桌面，那样就会选到别的 desk 卡。
-        if (runningTaskView != null && !(runningTaskView instanceof DesktopTaskView)) {
-            int page = indexOfChild(runningTaskView);
-            Log.d(TAG, "getDeskOverviewStartPage - 来源应用 task=" + runningTaskView.getTaskIds()[0]
-                    + " page=" + page);
-            if (page >= 0) {
-                return page;
-            }
-        }
-        if (frontDeskId != INVALID_TASK_ID) {
-            DesktopTaskView deskView = mUtils.getDesktopTaskViewForDeskId(frontDeskId);
-            int page = deskView == null ? -1 : indexOfChild(deskView);
-            Log.d(TAG, "getDeskOverviewStartPage - 前台桌面 desk=" + frontDeskId + " page=" + page);
-            if (page >= 0) {
-                return page;
-            }
-        }
-        if (frontTaskId != INVALID_TASK_ID) {
-            TaskView frontView = getTaskViewByTaskId(frontTaskId);
-            int page = frontView == null ? -1 : indexOfChild(frontView);
-            Log.d(TAG, "getDeskOverviewStartPage - 前台全屏窗口 task=" + frontTaskId
-                    + " page=" + page);
-            if (page >= 0) {
-                return page;
-            }
-            boolean inList = false;
-            for (GroupTask group : mLastTaskGroups) {
-                if (!group.containsTask(frontTaskId)) {
-                    continue;
-                }
-                inList = true;
-                String kind = group instanceof DesktopTask desktopTask
-                        ? ("桌面 desk=" + desktopTask.getDeskId()) : "独立全屏页";
-                Log.d(TAG, "getDeskOverviewStartPage - 前台窗口 task=" + frontTaskId
-                        + " 在任务列表里，归属=" + kind);
-            }
-            if (!inList) {
-                Log.d(TAG, "getDeskOverviewStartPage - 前台窗口 task=" + frontTaskId
-                        + " 不在本次任务列表里（列表还没刷新）");
-            }
-            logDeskTaskList("前台窗口无页 task=" + frontTaskId);
-        }
-        // 旧版 SystemUI 没有前台窗口信息：只能退回当前活动桌面。
-        DesktopVisibilityController controller =
-                DesktopVisibilityController.INSTANCE.get(getContext());
-        int activeDeskId = controller == null
-                ? INACTIVE_DESK_ID : controller.getActiveDeskId(getDisplayId());
-        if (activeDeskId != INACTIVE_DESK_ID) {
-            DesktopTaskView deskView = mUtils.getDesktopTaskViewForDeskId(activeDeskId);
-            int page = deskView == null ? -1 : indexOfChild(deskView);
-            Log.d(TAG, "getDeskOverviewStartPage - 兜底活动桌面 desk=" + activeDeskId
-                    + " page=" + page);
-            if (page >= 0) {
-                return page;
-            }
-        }
-        return -1;
-    }
-
-    /** 当前活动桌面 id，日志用；不可用时返回字符串而不是 -1。 */
-    private Object getActiveDeskIdOrInactive() {
-        DesktopVisibilityController controller =
-                DesktopVisibilityController.INSTANCE.get(getContext());
-        if (controller == null) {
-            return "未知";
-        }
-        int deskId = controller.getActiveDeskId(getDisplayId());
-        return deskId == INACTIVE_DESK_ID ? "无" : ("desk=" + deskId);
-    }
-
-    /**
-     * 把"进入概览时的前台窗口"落到页面上。
-     *
-     * 调用 shell 拿到前台窗口是实时的，但 launcher 的任务列表可能还没刷新到它，所以这里每次
-     * applyLoadPlan 结束都尝试一次，数据到齐后切页；超过若干次仍找不到才放弃（退回活动桌面）。
-     */
-    private void applyPendingFrontItem() {
-        if (mPendingFrontDeskId == INACTIVE_DESK_ID && mPendingFrontTaskId == INVALID_TASK_ID) {
-            return;
-        }
-        if (mPendingFrontAttempts <= 0) {
-            Log.d(TAG, "applyPendingFrontItem - 放弃等待前台窗口 desk=" + mPendingFrontDeskId
-                    + " task=" + mPendingFrontTaskId);
-            clearPendingFrontItem();
-            return;
-        }
-        mPendingFrontAttempts--;
-        int page = -1;
-        if (mPendingFrontDeskId != INACTIVE_DESK_ID) {
-            DesktopTaskView deskView = mUtils.getDesktopTaskViewForDeskId(mPendingFrontDeskId);
-            page = deskView == null ? -1 : indexOfChild(deskView);
-        } else if (mPendingFrontTaskId != INVALID_TASK_ID) {
-            page = findPageContainingTask(mPendingFrontTaskId);
-        }
-        Log.d(TAG, "applyPendingFrontItem - desk=" + mPendingFrontDeskId
-                + " task=" + mPendingFrontTaskId + " 剩余尝试=" + mPendingFrontAttempts
-                + " page=" + page);
-        if (page < 0) {
-            return;
-        }
-        clearPendingFrontItem();
-        if (page != mCurrentPage) {
-            Log.d(TAG, "applyPendingFrontItem - 切到页 " + page + "（原 " + mCurrentPage + "）");
-            mPendingDeskStartPage = page;
-            applyPendingDeskStartPage();
-        }
-        syncDeskStrip();
-        updateDeskPageVisibility();
-    }
-
-    /** 找到包含 [taskId] 的页（不要求 id 集合完全相等）。 */
-    private int findPageContainingTask(int taskId) {
-        for (int i = 0; i < getChildCount(); i++) {
-            if (getChildAt(i) instanceof TaskView taskView && taskView.containsTaskId(taskId)) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private void clearPendingFrontItem() {
-        mPendingFrontDeskId = INACTIVE_DESK_ID;
-        mPendingFrontTaskId = INVALID_TASK_ID;
-        mPendingFrontAttempts = 0;
-    }
-
-    /**
-     * 打印"任务列表 + 页面列表"的完整快照。
-     *
-     * 判定"从哪个窗口进入概览"出错时，只有把这两份数据放在一起才能确定是
-     * "前台窗口不在任务列表里"、"前台窗口被并入某个 desk"、还是"页还没建出来"。
-     */
-    private void logDeskTaskList(String where) {
-        if (!isDeskOverviewMode()) {
-            return;
-        }
-        Log.d("DESKTRACE", "任务列表[" + where + "] 组数=" + mLastTaskGroups.size()
-                + " 页数=" + getChildCount() + " 当前页=" + mCurrentPage
-                + " 前台窗口记录 desk=" + mDeskSelectedInStrip);
-        for (int i = 0; i < mLastTaskGroups.size(); i++) {
-            GroupTask group = mLastTaskGroups.get(i);
-            StringBuilder sb = new StringBuilder();
-            sb.append("  组[").append(i).append("] ");
-            if (group instanceof DesktopTask desktopTask) {
-                sb.append("桌面 desk=").append(desktopTask.getDeskId())
-                        .append(" 窗口数=").append(desktopTask.getTasks().size());
-            } else {
-                sb.append("全屏窗口");
-            }
-            for (Task task : group.getTasks()) {
-                sb.append(" {task=").append(task.key.id)
-                        .append(" 可见=").append(task.isVisible)
-                        .append(" 最小化=").append(task.isMinimized)
-                        .append(" windowingMode=").append(task.key.windowingMode)
-                        .append(" lastActive=").append(task.key.lastActiveTime)
-                        .append("}");
-            }
-            if (group instanceof DesktopTask desktopTask) {
-                DesktopTaskView view = mUtils.getDesktopTaskViewForDeskId(desktopTask.getDeskId());
-                sb.append(" 页索引=").append(view == null ? -1 : indexOfChild(view));
-            }
-            Log.d("DESKTRACE", sb.toString());
-        }
-        for (int i = 0; i < getChildCount(); i++) {
-            View child = getChildAt(i);
-            if (!(child instanceof TaskView)) {
-                continue;
-            }
-            Log.d("DESKTRACE", "  页[" + i + "] " + pageLabel(child)
-                    + " left=" + child.getLeft() + " x=" + child.getX()
-                    + " 可见=" + (child.getVisibility() == VISIBLE));
-        }
-    }
-
-    /** Strip item key of [taskView]: its desk id, or {@code -taskId} for a fullscreen window. */
-    private int itemKeyOf(TaskView taskView) {
-        if (taskView instanceof DesktopTaskView desktopTaskView) {
-            return desktopTaskView.getDeskId();
-        }
-        int[] taskIds = taskView.getTaskIds();
-        return taskIds.length == 1 ? -taskIds[0] : 0;
-    }
-
-    /** 记录离开概览时进入的桌面，供"没有活动桌面"时兜底定位来源桌面。 */
-    public void setLastExitedDeskId(int deskId) {
-        mLastExitedDeskId = deskId;
-        mLastExitedFullscreenTaskId = INVALID_TASK_ID;
-        Log.d(TAG, "setLastExitedDeskId - desk=" + deskId);
-    }
-
-    /** 记录离开概览时进入的全屏窗口，下次从全屏应用打开概览时选中它。 */
-    public void setLastExitedFullscreenTaskId(int taskId) {
-        mLastExitedFullscreenTaskId = taskId;
-        mLastExitedDeskId = INACTIVE_DESK_ID;
-        DesktopVisibilityController controller =
-                DesktopVisibilityController.INSTANCE.get(getContext());
-        mDeskBeforeFullscreenExit = controller == null
-                ? INACTIVE_DESK_ID : controller.getActiveDeskId(getDisplayId());
-        Log.d(TAG, "setLastExitedFullscreenTaskId - task=" + taskId
-                + " deskBefore=" + mDeskBeforeFullscreenExit);
-    }
-
-    /** 条目类型 + id：缩略图/页/选中项统一用这个格式，方便区分桌面和全屏窗口。 */
-    private String itemLabel(int itemKey) {
-        if (itemKey < 0) {
-            return "全屏窗口(task=" + (-itemKey) + ")";
-        }
-        return "桌面(desk=" + itemKey + ")";
-    }
-
-    /** 页的类型标签，用于逐页打印。 */
-    private String pageLabel(View child) {
-        if (child instanceof DesktopTaskView desktopTaskView) {
-            return "桌面 desk=" + desktopTaskView.getDeskId();
-        }
-        if (child instanceof TaskView taskView) {
-            return "全屏窗口 task=" + Arrays.toString(taskView.getTaskIds());
-        }
-        return child.getClass().getSimpleName();
-    }
-
-    /**
-     * Single entry point for the desk overview behaviour log.
-     *
-     * Every user visible desk action (switch, create, remove, move a window, enter/leave overview)
-     * goes through here with a stable {@code DESKTRACE} prefix, so a full run can be followed with
-     * {@code adb logcat -s DESKTRACE} and cross checked against {@link #logDeskOverviewState}.
-     */
-    private void logDesk(String event, String details) {
-        int stripKey = getCurrentStripItemKey();
-        TaskView currentPageView = getTaskViewAt(getNextPage());
-        Log.d("DESKTRACE", event + (details == null || details.isEmpty() ? "" : " " + details)
-                + " | 当前页=" + mCurrentPage + "/" + getChildCount()
-                + " 当前页内容=" + (currentPageView == null ? "无" : pageLabel(currentPageView))
-                + " 下一页=" + mNextPage
-                + " 条的选中=" + itemLabel(stripKey)
-                + " 全屏选中=" + (mFullscreenSelectedInStrip == INVALID_TASK_ID
-                        ? "无" : itemLabel(-mFullscreenSelectedInStrip))
-                + " 桌面选中=" + (mDeskSelectedInStrip == INACTIVE_DESK_ID
-                        ? "无" : itemLabel(mDeskSelectedInStrip))
-                + " 活动桌面=" + getActiveDeskIdOrInactive()
-                + " 概览显示=" + mOverviewStateEnabled
-                + " 可见=" + (mContentAlpha > 0f));
-        StringBuilder cards = new StringBuilder();
-        List<DeskCardInfo> items = buildDeskCardInfos();
-        for (DeskCardInfo item : items) {
-            cards.append(item.getItemKey() < 0 ? "全屏" + (-item.getItemKey())
-                    : "桌面" + item.getItemKey()).append(' ');
-        }
-        Log.d("DESKTRACE", "  缩略图顺序=[" + cards.toString().trim() + "]");
-        for (int i = 0; i < getChildCount(); i++) {
-            View child = getChildAt(i);
-            if (!(child instanceof TaskView)) {
-                continue;
-            }
-            Log.d("DESKTRACE", "  页[" + i + "] " + pageLabel(child)
-                    + " 左坐标=" + child.getLeft() + " 可见=" + (child.getVisibility() == VISIBLE)
-                    + (i == getNextPage() ? " <-当前" : ""));
-        }
-    }
-
-    /**
-     * Dumps the complete state of the desk overview: pages in child order with their geometry, the
-     * strip order that was submitted, the selected item and the current page.
-     *
-     * Ordering or selection problems are almost always a disagreement between these three lists, so
-     * they are logged together, on one line each, whenever the overview settles or switches.
-     */
-    private void logDeskOverviewState(String where) {
-        if (!isDeskOverviewMode()) {
-            return;
-        }
-        Log.d(TAG, "deskState[" + where + "] rtl=" + mIsRtl
-                + " layoutDir=" + getLayoutDirection()
-                + " currentPage=" + mCurrentPage
-                + " nextPage=" + mNextPage
-                + " scrolling=" + !mScroller.isFinished()
-                + " scrollsInit=" + isPageScrollsInitialized()
-                + " pad=" + getPaddingLeft() + "," + getPaddingTop()
-                + "," + getPaddingRight() + "," + getPaddingBottom()
-                + " size=" + getWidth() + "x" + getHeight()
-                + " stage=" + mLastComputedTaskSize
-                + " fullscreen=" + mLastComputedFullscreenTaskSize
-                + " children=" + getChildCount()
-                + " currentItemKey=" + getCurrentStripItemKey());
-        for (int i = 0; i < getChildCount(); i++) {
-            View child = getChildAt(i);
-            String identity;
-            if (child instanceof DesktopTaskView desktopTaskView) {
-                identity = "desk" + desktopTaskView.getDeskId();
-            } else if (child instanceof TaskView taskView) {
-                identity = "task" + Arrays.toString(taskView.getTaskIds());
-            } else {
-                identity = child.getClass().getSimpleName();
-            }
-            Log.d(TAG, "  page[" + i + "] " + identity
-                    + " left=" + child.getLeft() + " right=" + child.getRight()
-                    + " x=" + child.getX() + " tx=" + child.getTranslationX()
-                    + " w=" + child.getWidth()
-                    + " vis=" + (child.getVisibility() == VISIBLE ? "V" : "H")
-                    + " alpha=" + child.getAlpha());
-        }
-    }
-
-    /**
-     * Orders the strip cards by the position of their page on screen, so the miniatures always
-     * match what the carousel shows from left to right - no matter in which direction the pager
-     * happens to lay its pages out.
-     */
-    private void sortCardsLikePages(List<DeskCardInfo> items) {
-        // Pages are laid out left to right in desk mode (see shouldUseRtlLayout), so the page index
-        // is the visual order. Using the animated x position instead would reorder the strip while
-        // the pages slide in and leave it in the wrong order afterwards.
-        items.sort((first, second) -> Integer.compare(
-                getCardPageIndex(first), getCardPageIndex(second)));
-        StringBuilder order = new StringBuilder();
-        order.append("sortCardsLikePages - rtl=").append(mIsRtl)
-                .append(" layoutDir=").append(getLayoutDirection())
-                .append(" currentPage=").append(mCurrentPage)
-                .append(" next=").append(mNextPage);
-        for (DeskCardInfo item : items) {
-            TaskView page = getCardPage(item);
-            order.append(" ").append(item.getItemKey()).append("@");
-            if (page == null) {
-                order.append("none");
-            } else {
-                order.append("left=").append(page.getLeft()).append(",x=").append(page.getX());
-            }
-        }
-        Log.d(TAG, order.toString());
-    }
-
-    /** Page that shows [card], or null when it has no page (yet). */
-    private TaskView getCardPage(DeskCardInfo card) {
-        return card.isFullscreenWindow()
-                ? getTaskViewByTaskId(card.fullscreenTaskId)
-                : mUtils.getDesktopTaskViewForDeskId(card.deskId);
-    }
-
-    /** Index of the page that shows [card], or {@link #INVALID_PAGE} when it has no page. */
-    private int getCardPageIndex(DeskCardInfo card) {
-        TaskView taskView = getCardPage(card);
-        return taskView == null ? INVALID_PAGE : indexOfChild(taskView);
-    }
-
-    /** Screen position of the page that shows [card], or a value that sorts it last. */
-    private float getCardPageX(DeskCardInfo card) {
-        TaskView taskView = getCardPage(card);
-        return taskView == null ? -1f : taskView.getX();
-    }
-
-    /**
-     * Key of the strip card that is on screen right now: the desk of the current page, or the
-     * fullscreen window when the current page is a fullscreen task.
-     */
-    private int getCurrentStripItemKey() {
-        TaskView taskView = getTaskViewAt(getNextPage());
-        if (taskView != null && !(taskView instanceof DesktopTaskView)) {
-            int[] taskIds = taskView.getTaskIds();
-            if (taskIds.length == 1) {
-                return -taskIds[0];
-            }
-        }
-        return getCurrentDeskId();
-    }
-
-    private void updateDeskStripReveal() {
-        float reveal = isDeskOverviewMode() ? mContentAlpha : 0f;
-        if (isModal() || isSplitSelectionActive()) {
-            reveal = 0f;
-        }
-        if (reveal <= 0f) {
-            // Leaving overview: forget which snapshots were requested so the next visit asks the
-            // cache again for the windows that still have none, and put a fullscreen window that
-            // was presented in overview back to its normal fullscreen state.
-            mRequestedDeskThumbnails.clear();
-            restoreOverviewFullscreenWindow();
-        }
-        DeskStripView strip = mDeskStrip;
-        if (strip != null) {
-            strip.setRevealProgress(reveal);
-        }
-        if (reveal <= 0f) {
-            if (mDeskStateLoggedOnReveal) {
-                logDesk("离开概览", "");
-            }
-            clearPendingFrontItem();
-            mDeskStateLoggedOnReveal = false;
-        } else if (!mDeskStateLoggedOnReveal && isDeskOverviewMode()) {
-            mDeskStateLoggedOnReveal = true;
-            // 进入概览：先看"手势带过来的那个应用"。它就是进入前在前台的那个窗口，由手势自己
-            // 携带，比 shell 记的前台窗口可靠 —— 从全屏应用进来时，背后还可能有一次 desk 激活
-            // 把 shell 的前台窗口记成某个桌面，那样会被它抢走选卡。
-            TaskView source = getRunningTaskView();
-            int sourcePage = (source == null || source instanceof DesktopTaskView)
-                    ? -1 : indexOfChild(source);
-            if (sourcePage >= 0) {
-                mPendingFrontDeskId = INVALID_TASK_ID;
-                mPendingFrontTaskId = INVALID_TASK_ID;
-                mPendingFrontAttempts = 0;
-                mPendingDeskStartPage = sourcePage;
-                applyPendingDeskStartPage();
-                Log.d(TAG, "进入概览 - 来源应用 task=" + source.getTaskIds()[0]
-                        + " page=" + sourcePage + "，不用 shell 的前台窗口");
-            } else {
-                // 没有来源应用（从桌面进来）：记下 shell 报告的实时前台窗口，
-                // 数据到齐后由 applyPendingFrontItem() 落页。
-                SystemUiProxy proxy = SystemUiProxy.INSTANCE.get(getContext());
-                mPendingFrontDeskId = proxy.getFrontDeskId();
-                mPendingFrontTaskId = proxy.getFrontTaskId();
-                mPendingFrontAttempts = 20;
-                Log.d(TAG, "进入概览 - 记录前台窗口 desk=" + mPendingFrontDeskId
-                        + " task=" + mPendingFrontTaskId);
-            }
-            reloadDeskData();
-            TaskView entry = getTaskViewAt(mCurrentPage);
-            logDesk("进入概览", "来源页=" + mCurrentPage + " 来源页内容="
-                    + (entry == null ? "无" : pageLabel(entry)));
-            logDeskOverviewState("reveal");
-        }
-        DeskBackdropView backdrop = getDeskBackdrop();
-        if (backdrop != null) {
-            backdrop.setRevealProgress(reveal);
-        }
-        if (reveal > 0f) {
-            // Overview is on screen: make sure a fullscreen window page is presented at its stage
-            // rect (idempotent, the shell is only asked when the presented task changes).
-            updateOverviewFullscreenPresentation();
-        }
-    }
-
-    /**
-     * Resolves the full screen frosted backdrop that sits behind the overview content. It is a
-     * sibling of this view in the Launcher layout, added before it in the view hierarchy.
-     */
-    @Nullable
-    private DeskBackdropView getDeskBackdrop() {
-        if (mDeskBackdrop == null && mIsMultipleDesktopFrontendEnabled) {
-            View root = getRootView();
-            View candidate = root == null ? null : root.findViewById(R.id.desk_backdrop);
-            if (candidate instanceof DeskBackdropView backdrop) {
-                mDeskBackdrop = backdrop;
-            }
-        }
-        return mDeskBackdrop;
-    }
-
-    /**
-     * Snapshot of the strip for the current task list: desks and fullscreen windows that live
-     * outside the desks, most recently used first.
-     */
-    private List<DeskCardInfo> buildDeskCardInfos() {
-        int displayWidth = mContainer.getDeviceProfile().getDeviceProperties().getWidthPx();
-        int displayHeight = mContainer.getDeviceProfile().getDeviceProperties().getHeightPx();
-        List<DeskCardInfo> modelItems = DeskStripModel.build(mLastTaskGroups, getDisplayId(),
-                displayWidth, displayHeight);
-        if (modelItems.isEmpty()) {
-            return modelItems;
-        }
-        // The strip order is the page order, full stop: walk the pages and take the matching card
-        // from the model. Nothing else decides the order, so the miniatures cannot disagree with
-        // the carousel, and the order is immune to animations and layout direction.
-        List<DeskCardInfo> items = new ArrayList<>(modelItems.size());
-        List<DeskCardInfo> leftovers = new ArrayList<>(modelItems);
-        StringBuilder order = new StringBuilder();
-        for (int i = 0; i < getChildCount(); i++) {
-            if (!(getChildAt(i) instanceof TaskView taskView)) {
-                continue;
-            }
-            int key = itemKeyOf(taskView);
-            for (int j = 0; j < leftovers.size(); j++) {
-                if (leftovers.get(j).getItemKey() == key) {
-                    items.add(leftovers.remove(j));
-                    break;
-                }
-            }
-            order.append(' ').append(key);
-        }
-        // Cards without a page (should not happen) keep their model order at the end.
-        items.addAll(leftovers);
-        Log.d(TAG, "buildDeskCardInfos - pages=[" + order.toString().trim() + "] strip="
-                + items.stream().map(DeskCardInfo::getItemKey).toList()
-                + " leftovers=" + leftovers.size());
-        // A rebuilt strip starts from the task list, which carries no snapshots: re-attach the ones
-        // already loaded so the miniatures do not flash empty (or stay empty) after coming back
-        // into overview.
-        if (!mDeskThumbnails.isEmpty()) {
-            List<DeskCardInfo> withSnapshots = new ArrayList<>(items.size());
-            for (DeskCardInfo item : items) {
-                DeskCardInfo updated = item;
-                for (DeskWindow window : item.windows) {
-                    Bitmap cached = mDeskThumbnails.get(window.taskId);
-                    if (cached != null && !cached.isRecycled()) {
-                        updated = updated.withWindowThumbnail(window.taskId, cached);
-                    }
-                }
-                withSnapshots.add(updated);
-            }
-            items = withSnapshots;
-        }
-        List<Task> tasks = DeskStripModel.tasksOf(items, mLastTaskGroups);
-        if (!tasks.isEmpty()) {
-            DeskThumbnailLoader.request(mRecentsModel, tasks, mRequestedDeskThumbnails,
-                    this::onDeskThumbnailLoaded);
-        }
-        return items;
-    }
-
-    /** Attaches a freshly loaded window snapshot to the miniature in the desk strip. */
-    private void onDeskThumbnailLoaded(int taskId, Bitmap thumbnail) {
-        mDeskThumbnails.put(taskId, thumbnail);
-        DeskStripView strip = getDeskStrip();
-        if (strip != null) {
-            strip.updateWindowThumbnail(taskId, thumbnail);
-        }
-    }
-
-    /**
-     * Vertical offset of the desk strip from the top of the window. Shared with the layout of the
-     * desk itself through {@link DeskOverview#getStageTop}, so the strip and the stage below it
-     * never overlap.
-     */
-    private int getDeskStripTopInset() {
-        return DeskOverview.getStripTop(getContext(), mInsets.top);
-    }
-
-    /**
-     * In the desk overview only the desk on screen is drawn.
-     *
-     * As soon as the pager settles every other page is made invisible, so a desk can never leak
-     * into the edges of the screen - not through page spacing, not through a device profile that
-     * would otherwise peek, and not when the desk card is laid out edge to edge. While the pager
-     * is moving the pages stay visible, otherwise swiping would reveal an empty screen instead of
-     * the next desk.
-     */
-    private void updateDeskPageVisibility() {
-        if (!isDeskOverviewMode()) {
-            return;
-        }
-        if (isInLayout()) {
-            // Changing a child's visibility requests a layout; never do that from a layout pass.
-            if (!mDeskVisibilityUpdateScheduled) {
-                mDeskVisibilityUpdateScheduled = true;
-                post(() -> {
-                    mDeskVisibilityUpdateScheduled = false;
-                    updateDeskPageVisibility();
-                });
-            }
-            return;
-        }
-        // Only the page on screen and the one being scrolled to are visible. Letting every page
-        // stay visible during a transition makes the neighbouring pages (and the live tile hole of
-        // a fullscreen window page) flash at the screen edge while two desks slide.
-        int current = getNextPage();
-        int target = mNextPage != INVALID_PAGE ? mNextPage : current;
-        int childCount = getChildCount();
-        for (int i = 0; i < childCount; i++) {
-            View child = getChildAt(i);
-            if (!(child instanceof TaskView)) {
-                continue;
-            }
-            int desired = i == current || i == target ? VISIBLE : INVISIBLE;
-            if (child.getVisibility() != desired) {
-                child.setVisibility(desired);
-            }
-        }
-        Log.d(TAG, "updateDeskPageVisibility - current=" + current + " target=" + target
-                + " scrollX=" + getScrollX());
-    }
-
-    /**
-     * Moves to the strip card next to the one on screen, exactly like clicking that card does
-     * (Ctrl+Left/Right in the desk overview). Returns whether a neighbouring card was selected.
-     */
-    public boolean switchToAdjacentStripCard(int direction) {
-        if (!isDeskOverviewMode() || direction == 0) {
-            return false;
-        }
-        List<DeskCardInfo> cards = buildDeskCardInfos();
-        if (cards.isEmpty()) {
-            return false;
-        }
-        int currentKey = getCurrentStripItemKey();
-        int index = -1;
-        for (int i = 0; i < cards.size(); i++) {
-            DeskCardInfo card = cards.get(i);
-            int cardKey = card.fullscreenTaskId != INVALID_TASK_ID
-                    ? -card.fullscreenTaskId : card.deskId;
-            if (cardKey == currentKey) {
-                index = i;
-                break;
-            }
-        }
-        if (index < 0) {
-            Log.d(TAG, "switchToAdjacentStripCard - current card " + currentKey + " not in strip");
-            return false;
-        }
-        int target = index + direction;
-        if (target < 0 || target >= cards.size()) {
-            Log.d(TAG, "switchToAdjacentStripCard - no card " + direction + " from " + index);
-            return false;
-        }
-        DeskCardInfo card = cards.get(target);
-        Log.d(TAG, "switchToAdjacentStripCard - from=" + index + " to=" + target
-                + " desk=" + card.deskId + " fullscreen=" + card.fullscreenTaskId);
-        if (card.fullscreenTaskId != INVALID_TASK_ID) {
-            switchToFullscreenTaskFromStrip(card.fullscreenTaskId);
-        } else {
-            switchToDeskFromStrip(card.deskId);
-        }
-        return true;
-    }
-
-    private void switchToDeskFromStrip(int deskId) {
-        DesktopTaskView desktopTaskView = mUtils.getDesktopTaskViewForDeskId(deskId);
-        if (desktopTaskView == null) {
-            return;
-        }
-        int page = indexOfChild(desktopTaskView);
-        if (page < 0) {
-            return;
-        }
-        mDeskSelectedInStrip = deskId;
-        mFullscreenSelectedInStrip = INVALID_TASK_ID;
-        DeskStripView strip = mDeskStrip;
-        if (strip != null) {
-            strip.setSelectedDesk(deskId);
-        }
-        if (page != mCurrentPage || !mScroller.isFinished()) {
-            snapToPage(page, DESK_SWITCH_DURATION_MS);
-        }
-        Log.d(TAG, "switchToDeskFromStrip - deskId=" + deskId + " page=" + page
-                + " currentPage=" + mCurrentPage + " scrollForPage=" + getScrollForPage(page));
-        logDesk("切换桌面", "来源=缩略图 桌面=" + deskId + " 目标页=" + page
-                + " 原页=" + mCurrentPage);
-        logDeskOverviewState("switchToDesk " + deskId);
-        updateDeskPageVisibility();
-    }
-
-    /**
-     * Shows the fullscreen window [taskId] in the centre of overview, like picking a desk. Leaving
-     * overview then goes back into that window, which returns to its normal fullscreen state.
-     */
-    private void switchToFullscreenTaskFromStrip(int taskId) {
-        TaskView taskView = getTaskViewByTaskId(taskId);
-        if (taskView == null) {
-            return;
-        }
-        int page = indexOfChild(taskView);
-        if (page < 0) {
-            return;
-        }
-        mFullscreenSelectedInStrip = taskId;
-        mDeskSelectedInStrip = INACTIVE_DESK_ID;
-        DeskStripView strip = mDeskStrip;
-        if (strip != null) {
-            strip.setSelectedDesk(-taskId);
-        }
-        if (page != mCurrentPage || !mScroller.isFinished()) {
-            snapToPage(page, DESK_SWITCH_DURATION_MS);
-        }
-        Log.d(TAG, "switchToFullscreenTaskFromStrip - taskId=" + taskId + " page=" + page
-                + " currentPage=" + mCurrentPage + " scrollForPage=" + getScrollForPage(page));
-        logDesk("切换全屏窗口", "来源=缩略图 任务=" + taskId + " 目标页=" + page
-                + " 原页=" + mCurrentPage);
-        logDeskOverviewState("switchToFullscreen " + taskId);
-        updateDeskPageVisibility();
-    }
-
-    /** Fullscreen window picked in the strip, or {@link #INVALID_TASK_ID}. */
-    public int getFullscreenSelectedInStrip() {
-        return mFullscreenSelectedInStrip;
-    }
-
-    public void clearFullscreenSelectedInStrip() {
-        mFullscreenSelectedInStrip = INVALID_TASK_ID;
-    }
-
-    private void createDeskFromStrip() {
-        logDesk("请求新建桌面", "");
-        if (mDeskCreationRequested || !mCanCreateDesks) {
-            return;
-        }
-        mDeskCreationRequested = true;
-        createDesk();
-        // The shell answers asynchronously; do not leave the flag stuck when it refuses.
-        postDelayed(() -> mDeskCreationRequested = false, DESK_CREATE_TIMEOUT_MS);
-    }
-
-    /**
-     * Called when the shell reports that a desk was created. A desk created from the strip becomes
-     * the new current page; desks created by another surface only refresh the strip.
-     */
-    public void onDeskAdded(int deskId) {
-        Log.d(TAG, "onDeskAdded - deskId=" + deskId + " creationRequested=" + mDeskCreationRequested);
-        logDesk("桌面已创建", "桌面=" + deskId);
-        if (!containsDesk(deskId)) {
-            mLastTaskGroups.add(new DesktopTask(deskId, getDisplayId(),
-                    Collections.emptyList()));
-        }
-        mDeskCreationRequested = false;
-        mDeskSelectedInStrip = deskId;
-        syncDeskStrip();
-        // Rebuild the pages from the task list: the new desk must get a page in the same order as
-        // the strip (desks ascending by id, so the new one is appended at the end). Adding it to the
-        // model alone would leave the page list and the strip out of sync.
-        reloadDeskData();
-        updateDeskPageVisibility();
-    }
-
-    /** Called when the shell reports that a desk was removed. */
-    public void onDeskRemoved(int deskId) {
-        logDesk("桌面已移除", "桌面=" + deskId);
-        mLastTaskGroups.removeIf(
-                groupTask -> groupTask instanceof DesktopTask desktopTask
-                        && desktopTask.getDeskId() == deskId);
-        if (mDeskSelectedInStrip == deskId) {
-            mDeskSelectedInStrip = INACTIVE_DESK_ID;
-        }
-        syncDeskStrip();
-    }
-
-    private boolean containsDesk(int deskId) {
-        for (GroupTask groupTask : mLastTaskGroups) {
-            if (groupTask instanceof DesktopTask desktopTask
-                    && desktopTask.getDeskId() == deskId) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Closes the fullscreen window [taskId] picked in the strip. The task is dismissed through the
-     * regular path so the window is closed and the carousel/strip are refreshed.
-     */
-    private void closeFullscreenFromStrip(int taskId) {
-        Log.d(TAG, "closeFullscreenFromStrip - taskId=" + taskId);
-        logDesk("关闭全屏窗口", "任务=" + taskId);
-        dismissTask(taskId, /* removeTask= */ true);
-    }
-
-    private void removeDeskFromStrip(int deskId) {
-        logDesk("请求移除桌面", "桌面=" + deskId);
-        DesktopTaskView desktopTaskView = mUtils.getDesktopTaskViewForDeskId(deskId);
-        if (desktopTaskView != null && !mUtils.canRemoveTaskView(desktopTaskView)) {
-            return;
-        }
-        SystemUiProxy.INSTANCE.get(getContext())
-                .removeDesk(deskId, DesktopModeTransitionSource.RECENTS);
-    }
-
-    private void moveTaskToDeskFromStrip(int taskId, int targetDeskId) {
-        logDesk("请求移动窗口到别的桌面", "任务=" + taskId + " 目标桌面=" + targetDeskId);
-        TaskView sourceTaskView = getTaskViewByTaskId(taskId);
-        int sourceDeskId = sourceTaskView instanceof DesktopTaskView sourceDesk
-                ? sourceDesk.getDeskId() : INACTIVE_DESK_ID;
-        if (sourceDeskId == targetDeskId) {
-            return;
-        }
-        Log.d(TAG, "moveTaskToDesk - task: " + taskId + " from desk: " + sourceDeskId
-                + " to desk: " + targetDeskId);
-        // Move the window without activating the target desk: overview stays in front and the user
-        // can keep reorganising desks, instead of the shell pulling the desktop over the overview
-        // (which is what the activating variant of the call does).
-        beginDeskMoveSession();
-        if (!mSystemUiProxy.moveTaskToDeskWithoutActivation(taskId, targetDeskId)) {
-            mDeskMoveInProgress = false;
-            Log.w(TAG, "moveTaskToDesk - shell rejected task " + taskId
-                    + " to desk " + targetDeskId);
-            return;
-        }
-        // Optimistic UI: the window leaves the current desk right away and shows up in the target
-        // desk's thumbnail. The reload below replaces this with the state reported by the shell.
-        if (sourceTaskView instanceof DesktopTaskView sourceDesk) {
-            sourceDesk.removeTaskFromExplodedView(taskId);
-        }
-        DeskStripView strip = mDeskStrip;
-        if (strip != null && sourceDeskId != INACTIVE_DESK_ID) {
-            strip.moveWindowLocally(taskId, sourceDeskId, targetDeskId);
-        }
-        int deskNumber = getDeskNumber(targetDeskId);
-        if (deskNumber > 0) {
-            Toast.makeText(getContext(),
-                    getContext().getString(R.string.desk_task_moved_toast, deskNumber),
-                    Toast.LENGTH_SHORT).show();
-        }
-        postDelayed(this::reloadDeskData, DESK_MOVE_REFRESH_DELAY_MS);
-    }
-
-    private int getDeskNumber(int deskId) {
-        for (DeskCardInfo info : buildDeskCardInfos()) {
-            if (info.deskId == deskId) {
-                return info.number;
-            }
-        }
-        return -1;
-    }
-
-    /**
-     * Reloads the task groups from the shell after a desk change. A window moved to another desk
-     * does not necessarily bump the shell's task-list change id, so the cached list is dropped
-     * first: otherwise the overview would keep showing the window on its previous desk.
-     */
-    private void reloadDeskData() {
-        mDeskMoveInProgress = false;
-        if (!mIsMultipleDesktopFrontendEnabled) {
-            return;
-        }
-        mRequestedDeskThumbnails.clear();
-        mRecentsModel.invalidateTaskList();
-        mRecentsModel.getTasks(
-                this::applyLoadPlan,
-                RecentsFilterState.getDisplayIdFilter(getDisplayId()));
-        mRecentsViewModel.refreshAllTaskData();
-    }
-
-    /**
-     * Keeps overview open while a window is being moved between desks. The shell reports the moved
-     * task as "appearing" in the target desk, which normally closes overview to reveal that desk;
-     * for a move initiated from the desk strip the user wants to stay in overview.
-     */
-    public boolean shouldSuppressDeskAutoClose() {
-        return mIsMultipleDesktopFrontendEnabled
-                && (mDeskMoveInProgress || SystemClock.uptimeMillis() < mSuppressDeskCloseUntil);
-    }
-
-    private void beginDeskMoveSession() {
-        mDeskMoveInProgress = true;
-        mSuppressDeskCloseUntil = SystemClock.uptimeMillis() + DESK_MOVE_SUPPRESS_MS;
-    }
-
-    /** Desk selected in the strip while overview was open, or {@link #INACTIVE_DESK_ID}. */
-    public int getDeskSelectedInStrip() {
-        return mDeskSelectedInStrip;
-    }
-
-    /** Forgets the desk selected in the strip, e.g. once the user launched a window. */
-    public void clearDeskSelectedInStrip() {
-        mDeskSelectedInStrip = INACTIVE_DESK_ID;
-    }
-
-    // endregion
 
     /**
      * @return How many pixels the running task is offset on the currently laid out dominant axis.
@@ -7484,7 +5554,6 @@ public abstract class RecentsView<
                 HIDDEN_NON_ZERO_ROTATION, modalness < 1
                         && mOrientationState.shouldHideActionButtons()
         );
-        updateDeskStripReveal();
     }
 
     @Nullable
@@ -7557,10 +5626,6 @@ public abstract class RecentsView<
 
     /** Returns {@code true} if the overview tasks are displayed as a grid. */
     public boolean showAsGrid() {
-        if (isDeskOverviewMode()) {
-            // A desk overview always shows one desk at a time, centred, never the 2 row grid.
-            return false;
-        }
         return mOverviewGridEnabled || (mCurrentGestureEndTarget != null
                 && mContainerInterface.stateFromGestureEndTarget(mCurrentGestureEndTarget)
                 .displayOverviewTasksAsGrid(mContainer.getDeviceProfile()));
@@ -7679,7 +5744,6 @@ public abstract class RecentsView<
     protected void onScrollChanged(int l, int t, int oldl, int oldt) {
         super.onScrollChanged(l, t, oldl, oldt);
         dispatchScrollChanged();
-        updateDeskPageVisibility();
     }
 
     /**
