@@ -60,6 +60,12 @@ class CustomDeskStageView @JvmOverloads constructor(
         /** User tapped anywhere on the stage without dragging -> enter the selected item. */
         fun onStageCommitClicked()
 
+        /** User tapped a minimized window card -> enter the desk and unminimize [taskId]. */
+        fun onMinimizedWindowClicked(taskId: Int)
+
+        /** User clicked the top-right close button on stage window [taskId]. */
+        fun onWindowCloseClicked(taskId: Int)
+
         /** User began dragging freeform window [taskId] -> hide its live surface/hole. */
         fun onWindowDragStarted(taskId: Int, startRect: Rect, thumbnail: Bitmap?)
 
@@ -85,6 +91,12 @@ class CustomDeskStageView @JvmOverloads constructor(
     private var displayHeight: Int = 1080
     private var stageRect: Rect = Rect()
     private var hoveredTaskId: Int = -1
+    private var lastHoveredTaskId: Int = -1
+    private var lastHoverExitTimeMs: Long = 0L
+    private var closeHoveredTaskId: Int = -1
+    private var pressedCloseTaskId: Int = -1
+    private val closeRadiusPx = 14f * density
+    private val closeInsetPx = 18f * density
 
     // Left/right slide-in transition state (draws snapshot proxies while underlying live surfaces swap).
     private var slideAnimator: ValueAnimator? = null
@@ -123,6 +135,46 @@ class CustomDeskStageView @JvmOverloads constructor(
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
         setShadowLayer(4f * density, 0f, 1f * density, Color.argb(130, 0, 0, 0))
     }
+    private val minimizedBadgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(195, 18, 24, 36)
+    }
+    private val minimizedBadgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * density
+        color = Color.argb(75, 255, 255, 255)
+    }
+    private val minimizedBadgeIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(235, 255, 255, 255)
+        strokeWidth = 1.6f * density
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val minimizedBadgeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 11.5f * density
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val fallbackTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(60, 68, 82)
+        textSize = 13f * density
+        textAlign = Paint.Align.CENTER
+    }
+    private val minimizedScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(28, 12, 18, 28)
+    }
+    private val closeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(215, 36, 42, 52)
+    }
+    private val closeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * density
+        color = Color.argb(95, 255, 255, 255)
+    }
+    private val closeCrossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        strokeWidth = 1.8f * density
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val badgeRectTmp = RectF()
 
     val isSlideAnimating: Boolean
         get() = slideAnimator?.isRunning == true
@@ -151,6 +203,9 @@ class CustomDeskStageView @JvmOverloads constructor(
         slideProgress = 1f
         slideDirection = 0
         hoveredTaskId = -1
+        lastHoveredTaskId = -1
+        closeHoveredTaskId = -1
+        pressedCloseTaskId = -1
         invalidate()
     }
 
@@ -171,6 +226,9 @@ class CustomDeskStageView @JvmOverloads constructor(
         currentItem = nextItem
         currentSlots = nextSlots
         hoveredTaskId = -1
+        lastHoveredTaskId = -1
+        closeHoveredTaskId = -1
+        pressedCloseTaskId = -1
         slideDirection = if (direction >= 0) 1 else -1
         slideProgress = 0f
 
@@ -210,13 +268,15 @@ class CustomDeskStageView @JvmOverloads constructor(
     fun resetDragState() {
         candidateDragSlot = null
         activeDraggingTaskId = -1
+        pressedCloseTaskId = -1
     }
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
         val item = currentItem
-        if (item == null || item.isFullscreen || isSlideAnimating) {
-            if (hoveredTaskId != -1) {
+        if (item == null || isSlideAnimating || activeDraggingTaskId >= 0) {
+            if (hoveredTaskId != -1 || closeHoveredTaskId != -1) {
                 hoveredTaskId = -1
+                closeHoveredTaskId = -1
                 invalidate()
             }
             return true
@@ -225,14 +285,26 @@ class CustomDeskStageView @JvmOverloads constructor(
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
                 val hit = hitTestWindow(event.x, event.y)
                 val nextId = hit?.window?.taskId ?: -1
-                if (hoveredTaskId != nextId) {
+                val nextCloseHover =
+                    if (hit != null && isInsideCloseButton(hit, event.x, event.y, slopMultiplier = 1.15f)) {
+                        nextId
+                    } else {
+                        -1
+                    }
+                if (hoveredTaskId != nextId || closeHoveredTaskId != nextCloseHover) {
                     hoveredTaskId = nextId
+                    closeHoveredTaskId = nextCloseHover
                     invalidate()
                 }
             }
             MotionEvent.ACTION_HOVER_EXIT -> {
-                if (hoveredTaskId != -1) {
+                if (hoveredTaskId != -1 || closeHoveredTaskId != -1) {
+                    // Android dispatches ACTION_HOVER_EXIT immediately before ACTION_DOWN on a
+                    // mouse click; remember the hovered window briefly so ACTION_DOWN hits ×.
+                    lastHoveredTaskId = hoveredTaskId
+                    lastHoverExitTimeMs = event.eventTime
                     hoveredTaskId = -1
+                    closeHoveredTaskId = -1
                     invalidate()
                 }
             }
@@ -248,6 +320,27 @@ class CustomDeskStageView @JvmOverloads constructor(
                 downRawX = event.rawX
                 downRawY = event.rawY
                 activeDraggingTaskId = -1
+                pressedCloseTaskId = -1
+                if (!isSlideAnimating) {
+                    val effectiveHoverId =
+                        when {
+                            hoveredTaskId >= 0 -> hoveredTaskId
+                            lastHoveredTaskId >= 0 && (event.eventTime - lastHoverExitTimeMs) <= 300L ->
+                                lastHoveredTaskId
+                            event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE ->
+                                hitTestWindow(event.x, event.y)?.window?.taskId ?: -1
+                            else -> -1
+                        }
+                    if (effectiveHoverId >= 0) {
+                        val hoveredSlot = currentSlots.firstOrNull { it.window.taskId == effectiveHoverId }
+                        if (hoveredSlot != null && isInsideCloseButton(hoveredSlot, event.x, event.y, slopMultiplier = 1.4f)) {
+                            pressedCloseTaskId = effectiveHoverId
+                            candidateDragSlot = null
+                            invalidate()
+                            return true
+                        }
+                    }
+                }
                 // Fullscreen apps are never draggable; freeform desk windows can be dragged.
                 candidateDragSlot =
                     if (!item.isFullscreen && !isSlideAnimating) {
@@ -258,12 +351,16 @@ class CustomDeskStageView @JvmOverloads constructor(
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (pressedCloseTaskId >= 0) {
+                    return true
+                }
                 val candidate = candidateDragSlot
                 if (activeDraggingTaskId < 0 && candidate != null) {
                     val dist = hypot((event.rawX - downRawX).toDouble(), (event.rawY - downRawY).toDouble())
                     if (dist >= touchSlop) {
                         activeDraggingTaskId = candidate.window.taskId
                         hoveredTaskId = -1
+                        closeHoveredTaskId = -1
                         val thumb = thumbnails[activeDraggingTaskId] ?: candidate.window.thumbnail
                         callback?.onWindowDragStarted(
                             activeDraggingTaskId,
@@ -280,19 +377,37 @@ class CustomDeskStageView @JvmOverloads constructor(
             }
             MotionEvent.ACTION_UP -> {
                 parent?.requestDisallowInterceptTouchEvent(false)
+                val pressedClose = pressedCloseTaskId
+                pressedCloseTaskId = -1
+                if (pressedClose >= 0) {
+                    val slot = currentSlots.firstOrNull { it.window.taskId == pressedClose }
+                    if (slot != null && isInsideCloseButton(slot, event.x, event.y, slopMultiplier = 1.5f)) {
+                        hoveredTaskId = -1
+                        closeHoveredTaskId = -1
+                        callback?.onWindowCloseClicked(pressedClose)
+                    }
+                    invalidate()
+                    return true
+                }
                 val draggingId = activeDraggingTaskId
                 candidateDragSlot = null
                 activeDraggingTaskId = -1
                 if (draggingId >= 0) {
                     callback?.onWindowDragEnded(draggingId, event.rawX, event.rawY)
                 } else if (!isSlideAnimating) {
-                    // Clicking anywhere on the stage enters the selected desk / fullscreen app.
-                    callback?.onStageCommitClicked()
+                    val tappedSlot = hitTestWindow(event.x, event.y)
+                    if (!item.isFullscreen && tappedSlot != null && tappedSlot.window.isMinimized) {
+                        callback?.onMinimizedWindowClicked(tappedSlot.window.taskId)
+                    } else {
+                        // Clicking anywhere else on the stage enters the selected desk / fullscreen app.
+                        callback?.onStageCommitClicked()
+                    }
                 }
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
                 parent?.requestDisallowInterceptTouchEvent(false)
+                pressedCloseTaskId = -1
                 val draggingId = activeDraggingTaskId
                 candidateDragSlot = null
                 activeDraggingTaskId = -1
@@ -303,6 +418,28 @@ class CustomDeskStageView @JvmOverloads constructor(
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun isCloseButtonVisibleFor(slot: WindowPresentationSlot): Boolean =
+        slot.localRectF.width() >= 56f * density && slot.localRectF.height() >= 48f * density
+
+    private fun closeButtonCenterX(slot: WindowPresentationSlot): Float =
+        slot.localRectF.right - closeInsetPx
+
+    private fun closeButtonCenterY(slot: WindowPresentationSlot): Float =
+        slot.localRectF.top + closeInsetPx
+
+    private fun isInsideCloseButton(
+        slot: WindowPresentationSlot,
+        x: Float,
+        y: Float,
+        slopMultiplier: Float,
+    ): Boolean {
+        if (!isCloseButtonVisibleFor(slot)) return false
+        val dx = x - closeButtonCenterX(slot)
+        val dy = y - closeButtonCenterY(slot)
+        val r = closeRadiusPx * slopMultiplier
+        return dx * dx + dy * dy <= r * r
     }
 
     /** Slots are ordered front-to-back, so the first matching slot is the topmost window. */
@@ -348,7 +485,8 @@ class CustomDeskStageView @JvmOverloads constructor(
             return
         }
 
-        // Draw crisp subtle borders around live window holes (hover highlights draggable windows).
+        // Draw crisp borders around live window holes, and render snapshot + badge directly for
+        // minimized windows (which are stopped in MinimizedDesk and have no live cutout hole).
         val corner =
             if (item.isFullscreen) {
                 CustomRecentsConfig.getFullscreenCornerRadiusPx(context)
@@ -358,14 +496,112 @@ class CustomDeskStageView @JvmOverloads constructor(
         for (i in currentSlots.size - 1 downTo 0) {
             val slot = currentSlots[i]
             if (slot.window.taskId == activeDraggingTaskId) continue
+            if (slot.window.isMinimized) {
+                drawWindowSnapshotCard(canvas, slot, corner, alphaInt = 255)
+                drawMinimizedBadge(canvas, slot.localRectF, alphaInt = 255)
+            }
+            val showClose =
+                (slot.window.taskId == hoveredTaskId || slot.window.taskId == pressedCloseTaskId) &&
+                    isCloseButtonVisibleFor(slot)
             val paint =
-                if (!item.isFullscreen && slot.window.taskId == hoveredTaskId) {
+                if (slot.window.taskId == hoveredTaskId || slot.window.taskId == pressedCloseTaskId) {
                     hoverOutlinePaint
                 } else {
                     winOutlinePaint
                 }
             canvas.drawRoundRect(slot.localRectF, corner, corner, paint)
+            if (showClose) {
+                drawWindowCloseButton(canvas, slot)
+            }
         }
+    }
+
+    private fun drawWindowCloseButton(canvas: Canvas, slot: WindowPresentationSlot) {
+        val cx = closeButtonCenterX(slot)
+        val cy = closeButtonCenterY(slot)
+        val isRed =
+            closeHoveredTaskId == slot.window.taskId || pressedCloseTaskId == slot.window.taskId
+        closeBgPaint.color =
+            if (isRed) Color.rgb(235, 78, 72) else Color.argb(215, 36, 42, 52)
+        canvas.drawCircle(cx, cy, closeRadiusPx, closeBgPaint)
+        if (!isRed) {
+            canvas.drawCircle(cx, cy, closeRadiusPx, closeBorderPaint)
+        }
+        val d = 4.8f * density
+        canvas.drawLine(cx - d, cy - d, cx + d, cy + d, closeCrossPaint)
+        canvas.drawLine(cx + d, cy - d, cx - d, cy + d, closeCrossPaint)
+    }
+
+    private fun drawWindowSnapshotCard(
+        canvas: Canvas,
+        slot: WindowPresentationSlot,
+        corner: Float,
+        alphaInt: Int,
+    ) {
+        val rect = slot.localRectF
+        val thumb = thumbnails[slot.window.taskId] ?: slot.window.thumbnail
+        val sc = canvas.save()
+        val clip = Path().apply { addRoundRect(rect, corner, corner, Path.Direction.CW) }
+        canvas.clipPath(clip)
+        bitmapPaint.alpha = alphaInt
+        fallbackWinPaint.alpha = alphaInt
+        fallbackBarPaint.alpha = alphaInt
+        if (thumb != null && !thumb.isRecycled) {
+            canvas.drawBitmap(thumb, null, rect, bitmapPaint)
+        } else {
+            canvas.drawRect(rect, fallbackWinPaint)
+            val barH = min(24f * density, rect.height() * 0.14f)
+            canvas.drawRect(rect.left, rect.top, rect.right, rect.top + barH, fallbackBarPaint)
+            if (slot.window.title.isNotBlank()) {
+                fallbackTitlePaint.alpha = alphaInt
+                val cy = rect.centerY() - (fallbackTitlePaint.ascent() + fallbackTitlePaint.descent()) / 2f
+                canvas.drawText(slot.window.title, rect.centerX(), cy, fallbackTitlePaint)
+            }
+        }
+        if (slot.window.isMinimized) {
+            minimizedScrimPaint.alpha = (28 * alphaInt / 255).coerceIn(0, 255)
+            canvas.drawRect(rect, minimizedScrimPaint)
+        }
+        canvas.restoreToCount(sc)
+        bitmapPaint.alpha = 255
+        fallbackWinPaint.alpha = 255
+        fallbackBarPaint.alpha = 255
+    }
+
+    private fun drawMinimizedBadge(canvas: Canvas, rect: RectF, alphaInt: Int) {
+        if (alphaInt <= 2 || rect.width() < 64f * density || rect.height() < 48f * density) return
+        val badgeText = resources.getString(R.string.desk_window_minimized_badge)
+        val padH = 9f * density
+        val padV = 4.5f * density
+        val iconW = 8f * density
+        val iconGap = 5f * density
+        val textW = minimizedBadgeTextPaint.measureText(badgeText)
+        val fm = minimizedBadgeTextPaint.fontMetrics
+        val badgeH = (fm.descent - fm.ascent) + padV * 2f
+        val badgeW = padH * 2f + iconW + iconGap + textW
+        val margin = 10f * density
+        val left = rect.left + margin
+        val bottom = rect.bottom - margin
+        if (left + badgeW > rect.right - margin * 0.5f) return
+
+        badgeRectTmp.set(left, bottom - badgeH, left + badgeW, bottom)
+        val r = badgeH * 0.5f
+        minimizedBadgeBgPaint.alpha = (195 * alphaInt / 255).coerceIn(0, 255)
+        minimizedBadgeBorderPaint.alpha = (75 * alphaInt / 255).coerceIn(0, 255)
+        minimizedBadgeIconPaint.alpha = (235 * alphaInt / 255).coerceIn(0, 255)
+        minimizedBadgeTextPaint.alpha = alphaInt
+
+        canvas.drawRoundRect(badgeRectTmp, r, r, minimizedBadgeBgPaint)
+        canvas.drawRoundRect(badgeRectTmp, r, r, minimizedBadgeBorderPaint)
+
+        // Small horizontal minimize dash icon on the left inside the pill.
+        val iconLeft = badgeRectTmp.left + padH
+        val iconY = badgeRectTmp.centerY() + 1.5f * density
+        canvas.drawLine(iconLeft, iconY, iconLeft + iconW, iconY, minimizedBadgeIconPaint)
+
+        val textX = iconLeft + iconW + iconGap
+        val textY = badgeRectTmp.top + padV - fm.ascent
+        canvas.drawText(badgeText, textX, textY, minimizedBadgeTextPaint)
     }
 
     private fun drawSnapshotLayer(
@@ -396,32 +632,17 @@ class CustomDeskStageView @JvmOverloads constructor(
             } else {
                 CustomRecentsConfig.getFreeformCornerRadiusPx(context)
             }
-        bitmapPaint.alpha = alphaInt
-        fallbackWinPaint.alpha = alphaInt
-        fallbackBarPaint.alpha = alphaInt
         winOutlinePaint.alpha = (alphaInt * 0.35f).toInt()
 
         // Draw back-to-front so topmost window stays on top.
         for (i in slots.size - 1 downTo 0) {
             val slot = slots[i]
-            val rect = slot.localRectF
-            val thumb = thumbnails[slot.window.taskId] ?: slot.window.thumbnail
-            val sc = canvas.save()
-            val clip = Path().apply { addRoundRect(rect, corner, corner, Path.Direction.CW) }
-            canvas.clipPath(clip)
-            if (thumb != null && !thumb.isRecycled) {
-                canvas.drawBitmap(thumb, null, rect, bitmapPaint)
-            } else {
-                canvas.drawRect(rect, fallbackWinPaint)
-                val barH = min(24f * density, rect.height() * 0.14f)
-                canvas.drawRect(rect.left, rect.top, rect.right, rect.top + barH, fallbackBarPaint)
+            drawWindowSnapshotCard(canvas, slot, corner, alphaInt)
+            if (slot.window.isMinimized) {
+                drawMinimizedBadge(canvas, slot.localRectF, alphaInt)
             }
-            canvas.restoreToCount(sc)
-            canvas.drawRoundRect(rect, corner, corner, winOutlinePaint)
+            canvas.drawRoundRect(slot.localRectF, corner, corner, winOutlinePaint)
         }
-        bitmapPaint.alpha = 255
-        fallbackWinPaint.alpha = 255
-        fallbackBarPaint.alpha = 255
         winOutlinePaint.alpha = 65
         canvas.restoreToCount(saveCount)
     }

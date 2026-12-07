@@ -193,6 +193,7 @@
     <string name="desk_card_close_action">"關閉桌面 %1$d"</string>
     <string name="desk_card_primary_badge">"主"</string>
     <string name="desk_card_fullscreen_badge">"全螢幕"</string>
+    <string name="desk_window_minimized_badge">"已最小化"</string>
     <string name="desk_card_add_content_description">"新增桌面"</string>
     <string name="desk_task_moved_toast">"已移動到桌面 %1$d"</string>
     <string name="desk_empty_hint">"這個桌面還沒有視窗"</string>

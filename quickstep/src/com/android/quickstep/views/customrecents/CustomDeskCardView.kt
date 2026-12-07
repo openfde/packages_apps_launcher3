@@ -327,10 +327,11 @@ class CustomDeskCardView(context: Context) : View(context) {
     private fun drawDeskMiniWindows(canvas: Canvas, info: OverviewItemInfo) {
         val scaleX = screenRect.width() / displayWidth.toFloat()
         val scaleY = screenRect.height() / displayHeight.toFloat()
-        // Draw back-to-front so topmost window paints last.
-        val visibleWindows = info.windows.filter { !it.isMinimized && !it.bounds.isEmpty }
-        for (i in visibleWindows.size - 1 downTo 0) {
-            val win = visibleWindows[i]
+        // Include both expanded and minimized windows (expanded on top of minimized, back-to-front).
+        val orderedWindows =
+            info.windows.filter { !it.bounds.isEmpty }.sortedBy { if (it.isMinimized) 1 else 0 }
+        for (i in orderedWindows.size - 1 downTo 0) {
+            val win = orderedWindows[i]
             val l = screenRect.left + win.bounds.left * scaleX
             val t = screenRect.top + win.bounds.top * scaleY
             val r = screenRect.left + win.bounds.right * scaleX
@@ -341,6 +342,9 @@ class CustomDeskCardView(context: Context) : View(context) {
 
             val thumb = thumbnails[win.taskId] ?: win.thumbnail
             val rMini = 2.5f * density
+            val alphaInt = if (win.isMinimized) 210 else 255
+            bitmapPaint.alpha = alphaInt
+            miniWinPaint.alpha = if (win.isMinimized) 195 else 235
             if (thumb != null && !thumb.isRecycled) {
                 val sc = canvas.save()
                 val p = Path().apply { addRoundRect(miniRect, rMini, rMini, Path.Direction.CW) }
@@ -354,6 +358,8 @@ class CustomDeskCardView(context: Context) : View(context) {
             }
             canvas.drawRoundRect(miniRect, rMini, rMini, miniBorderPaint)
         }
+        bitmapPaint.alpha = 255
+        miniWinPaint.alpha = 235
     }
 
     private fun drawFullscreenMini(canvas: Canvas, info: OverviewItemInfo) {

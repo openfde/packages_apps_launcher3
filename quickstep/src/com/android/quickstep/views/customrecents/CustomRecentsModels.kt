@@ -195,7 +195,7 @@ object CustomRecentsConfig {
 
         val inputBounds =
             windows.mapNotNull { win ->
-                if (win.isMinimized || win.bounds.isEmpty) null
+                if (win.bounds.isEmpty) null
                 else TaskPosition.Rendered(taskId = win.taskId, bounds = Rect(win.bounds))
             }
         if (inputBounds.isEmpty()) return emptyMap()

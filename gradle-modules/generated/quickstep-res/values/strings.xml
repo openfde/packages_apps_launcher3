@@ -454,6 +454,7 @@
     <string name="desk_card_primary_badge">Main</string>
     <!-- Desk switcher strip: badge on a card that stands for a fullscreen window. [CHAR LIMIT=8] -->
     <string name="desk_card_fullscreen_badge">Full screen</string>
+    <string name="desk_window_minimized_badge">Minimized</string>
     <!-- Desk switcher strip: content description of the card that creates a new desk. [CHAR LIMIT=NONE] -->
     <string name="desk_card_add_content_description">New desktop</string>
     <!-- Toast shown after a window was moved to another desk. [CHAR LIMIT=NONE] -->

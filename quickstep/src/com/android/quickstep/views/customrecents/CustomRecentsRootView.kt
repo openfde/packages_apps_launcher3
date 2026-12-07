@@ -17,6 +17,7 @@
 package com.android.quickstep.views.customrecents
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
@@ -42,6 +43,7 @@ import com.android.launcher3.util.Executors.UI_HELPER_EXECUTOR
 import com.android.systemui.shared.system.ActivityManagerWrapper
 import com.android.systemui.shared.system.TaskStackChangeListener
 import com.android.systemui.shared.system.TaskStackChangeListeners
+import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
 
 /**
@@ -194,6 +196,16 @@ class CustomRecentsRootView @JvmOverloads constructor(
                     commitAndExit()
                 }
 
+                override fun onMinimizedWindowClicked(taskId: Int) {
+                    if (!isOpen || isExiting) return
+                    commitAndExit(focusTaskId = taskId)
+                }
+
+                override fun onWindowCloseClicked(taskId: Int) {
+                    if (!isOpen || isExiting) return
+                    closeStageWindow(taskId)
+                }
+
                 override fun onWindowDragStarted(taskId: Int, startRect: Rect, thumbnail: Bitmap?) {
                     handleWindowDragStarted(taskId, startRect, thumbnail)
                 }
@@ -272,9 +284,17 @@ class CustomRecentsRootView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        activeInstanceRef = WeakReference(this)
         // Pre-warm the mirrored wallpaper bitmap so even the very first Recents entry
         // already has the Gaussian-blurred backdrop ready on frame 0.
         post { backdropView.refreshWallpaper() }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        if (activeInstanceRef?.get() === this) {
+            activeInstanceRef = null
+        }
     }
 
     /**
@@ -388,6 +408,14 @@ class CustomRecentsRootView @JvmOverloads constructor(
                 snapshot.items.first().itemKey
             }
         isOpen = true
+        // Close any open Dock context menu or hover preview popup when entering Recents.
+        try {
+            context.sendBroadcast(
+                Intent(ACTION_DISMISS_DOCK_POPUPS).setPackage(context.packageName)
+            )
+        } catch (_: Throwable) {
+            // Best effort only.
+        }
         if (!taskStackListenerRegistered) {
             TaskStackChangeListeners.getInstance().registerTaskStackListener(taskStackListener)
             taskStackListenerRegistered = true
@@ -503,7 +531,8 @@ class CustomRecentsRootView @JvmOverloads constructor(
     }
 
     /** Commits the currently selected desk or fullscreen app and exits overview. */
-    fun commitAndExit() {
+    @JvmOverloads
+    fun commitAndExit(focusTaskId: Int = -1) {
         if (!isOpen || isExiting) return
         isExiting = true
         removeCallbacks(deferredRefreshRunnable)
@@ -524,8 +553,12 @@ class CustomRecentsRootView @JvmOverloads constructor(
                 displayId = displayId,
                 isFullscreen = selected.isFullscreen,
                 itemId = selected.itemId,
+                focusTaskId = focusTaskId,
             )
-            Log.i(TAG, "commitAndExit display=$displayId fs=${selected.isFullscreen} id=${selected.itemId}")
+            Log.i(
+                TAG,
+                "commitAndExit display=$displayId fs=${selected.isFullscreen} id=${selected.itemId} focusTask=$focusTaskId",
+            )
         } else {
             CustomRecentsProxy.cancelOverviewSession(context, displayId)
         }
@@ -660,6 +693,42 @@ class CustomRecentsRootView @JvmOverloads constructor(
         }
     }
 
+    private fun closeStageWindow(taskId: Int) {
+        val selected = currentSelectedItem() ?: return
+        if (selected.isFullscreen) {
+            // Closing a fullscreen app from the stage follows the exact same neighbor-fallback
+            // behavior as clicking its × button on the top strip.
+            closeItem(selected)
+            return
+        }
+        val removed = CustomRecentsProxy.closeFullscreenTaskInOverview(context, taskId)
+        Log.i(TAG, "closeStageWindow desk=${selected.itemId} task=$taskId -> $removed")
+        if (!removed) return
+
+        // Optimistically remove the window from the current desk and re-organize remaining slots.
+        val currentState = state
+        if (currentState != null) {
+            val updatedItems =
+                currentState.items.map { item ->
+                    if (!item.isFullscreen && item.itemId == selected.itemId) {
+                        item.copy(windows = item.windows.filter { it.taskId != taskId })
+                    } else {
+                        item
+                    }
+                }
+            state = currentState.copy(items = updatedItems)
+            thumbnails.remove(taskId)
+            requestedThumbnails.remove(taskId)
+            val updatedSelected = currentSelectedItem()
+            currentSlots = computeSlotsForItem(updatedSelected)
+            stageView.bindImmediate(updatedSelected, currentSlots)
+            submitStrip()
+            presentCurrentItem(applyCutoutsImmediately = true)
+        }
+        removeCallbacks(deferredRefreshRunnable)
+        postDelayed(deferredRefreshRunnable, 300L)
+    }
+
     private fun closeItem(item: OverviewItemInfo) {
         val currentState = state ?: return
         val items = currentState.items
@@ -781,7 +850,8 @@ class CustomRecentsRootView @JvmOverloads constructor(
         if (selected != null && !selected.isFullscreen && targetDeskId >= 0 && targetDeskId != selected.itemId) {
             moveWindowToDesk(taskId, selected.itemId, targetDeskId)
         } else {
-            // Drag cancelled or dropped outside a target desk: restore live window immediately.
+            // Drag cancelled or dropped outside a target desk: restore live window / minimized card immediately.
+            stageView.invalidate()
             presentCurrentItem(applyCutoutsImmediately = true)
         }
     }
@@ -812,7 +882,7 @@ class CustomRecentsRootView @JvmOverloads constructor(
                             targetDeskNumber = item.deskNumber
                             val nextWins =
                                 if (movedWindow != null && item.windows.none { it.taskId == taskId }) {
-                                    listOf(movedWindow) + item.windows
+                                    listOf(movedWindow.copy(isMinimized = false)) + item.windows
                                 } else {
                                     item.windows
                                 }
@@ -868,6 +938,8 @@ class CustomRecentsRootView @JvmOverloads constructor(
 
         val targets = LinkedHashMap<Int, Rect>(currentSlots.size)
         for (slot in currentSlots) {
+            // Minimized tasks live in MinimizedDesk and are rendered as snapshots by StageView.
+            if (slot.window.isMinimized) continue
             targets[slot.window.taskId] = Rect(slot.screenRect)
         }
         val hiddenIds = if (draggingTaskId >= 0) setOf(draggingTaskId) else emptySet()
@@ -907,7 +979,9 @@ class CustomRecentsRootView @JvmOverloads constructor(
             }
         val holes = ArrayList<RectF>(currentSlots.size)
         for (slot in currentSlots) {
-            if (slot.window.taskId == draggingTaskId) continue
+            // Only punch transparent cutouts for expanded live windows; minimized windows paint
+            // their snapshot card + "已最小化" badge directly on top of the blurred backdrop.
+            if (slot.window.isMinimized || slot.window.taskId == draggingTaskId) continue
             holes.add(slot.localRectF)
         }
         backdropView.setLiveCutouts(holes, cutoutCorner)
@@ -939,19 +1013,22 @@ class CustomRecentsRootView @JvmOverloads constructor(
             val localRect = Rect(screenRect).apply { offset(-rootScreenX, -rootScreenY) }
             return listOf(WindowPresentationSlot(win, screenRect, localRect))
         }
-        val visibleWindows = item.windows.filter { !it.isMinimized && !it.bounds.isEmpty }
-        if (visibleWindows.isEmpty()) return emptyList()
+        // Include both expanded and minimized windows (expanded first, minimized after) so desks
+        // containing minimized apps never appear empty in overview or the top strip.
+        val allWindows =
+            item.windows.filter { !it.bounds.isEmpty }.sortedBy { if (it.isMinimized) 1 else 0 }
+        if (allWindows.isEmpty()) return emptyList()
         val organizedRects =
             CustomRecentsConfig.organizeDeskWindowsIntoStage(
                 context = context,
                 dp = hostCallback?.getHostDeviceProfile(),
-                windows = visibleWindows,
+                windows = allWindows,
                 displayWidth = displayW,
                 displayHeight = displayH,
                 stageRect = stageScreenRect,
             )
-        val slots = ArrayList<WindowPresentationSlot>(visibleWindows.size)
-        for (win in visibleWindows) {
+        val slots = ArrayList<WindowPresentationSlot>(allWindows.size)
+        for (win in allWindows) {
             val screenRect =
                 organizedRects[win.taskId]
                     ?: CustomRecentsConfig.mapWindowToStageRect(
@@ -1011,8 +1088,7 @@ class CustomRecentsRootView @JvmOverloads constructor(
         for (item in snapshot.items) {
             val isCurrent = item.itemKey == selectedItemKey
             for (win in item.windows) {
-                if (win.isMinimized) continue
-                if (forceRefreshCurrent && isCurrent) {
+                if (forceRefreshCurrent && isCurrent && !win.isMinimized) {
                     taskIdsToLoad.add(win.taskId)
                 } else if (requestedThumbnails.add(win.taskId)) {
                     taskIdsToLoad.add(win.taskId)
@@ -1166,10 +1242,30 @@ class CustomRecentsRootView @JvmOverloads constructor(
 
     companion object {
         private const val TAG = "CustomRecentsRootView"
+        private const val ACTION_DISMISS_DOCK_POPUPS = "com.fde.recents.ACTION_DISMISS_DOCK_POPUPS"
         private const val ENTER_BACKDROP_FADE_MS = 220L
         private const val STRIP_FADE_MS = 120L
         private const val OPEN_FADE_MS = 140L
         private const val DRAG_START_SCALE = 0.85f
         private const val TOAST_DURATION_MS = 1600L
+
+        @Volatile
+        private var activeInstanceRef: WeakReference<CustomRecentsRootView>? = null
+
+        /** Called by the in-process Dock plugin (`taskplugin`) to query custom Recents state. */
+        @JvmStatic
+        fun isOverviewActive(): Boolean = activeInstanceRef?.get()?.isOverviewOpen == true
+
+        /**
+         * Called by the in-process Dock plugin before executing a Dock action that conflicts with
+         * Recents overview: exits overview cleanly and returns true if overview was open.
+         */
+        @JvmStatic
+        fun dismissOverviewForDockAction(): Boolean {
+            val view = activeInstanceRef?.get() ?: return false
+            if (!view.isOverviewOpen || view.isExiting) return false
+            view.commitAndExit()
+            return true
+        }
     }
 }

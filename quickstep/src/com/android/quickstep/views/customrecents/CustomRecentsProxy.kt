@@ -197,6 +197,7 @@ object CustomRecentsProxy {
         displayId: Int,
         isFullscreen: Boolean,
         itemId: Int,
+        focusTaskId: Int = -1,
     ): Boolean {
         val binder = getBinder(context) ?: return false
         val data = Parcel.obtain()
@@ -206,6 +207,7 @@ object CustomRecentsProxy {
             data.writeInt(displayId)
             data.writeInt(if (isFullscreen) 1 else 0)
             data.writeInt(itemId)
+            data.writeInt(focusTaskId)
             if (!binder.transact(TX_COMMIT_EXIT, data, reply, 0)) {
                 false
             } else {
