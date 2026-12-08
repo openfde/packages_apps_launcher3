@@ -299,6 +299,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.Arrays;
 import android.graphics.Point;
 import android.app.Instrumentation;
@@ -309,6 +310,7 @@ import com.android.launcher3.model.data.MessageEvent;
 import android.content.ContentValues;
 import android.os.Looper;
 import android.net.Uri;
+import android.view.DragAndDropPermissions;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -331,6 +333,8 @@ import android.view.ViewTreeObserver;
 import android.content.pm.ApplicationInfo;
 import android.graphics.drawable.Drawable;
 import android.database.ContentObserver;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
 /**
  * Default launcher application.
  */
@@ -3466,6 +3470,18 @@ public class Launcher extends StatefulActivity<LauncherState>
     }
 
     private void copyRecursive(File src, File dst) throws IOException {
+        copyRecursive(src, dst, 0);
+    }
+
+    /**
+     * FDE fork: same as {@link #copyRecursive(File, File)} but with a depth guard so a
+     * symlink loop in the source tree cannot recurse forever.
+     */
+    private void copyRecursive(File src, File dst, int depth) throws IOException {
+        if (depth > MAX_COPY_DEPTH) {
+            Log.w(TAG, "copyRecursive: depth limit reached, skipping " + src);
+            return;
+        }
         if (src.isDirectory()) {
             if (!dst.exists() && !dst.mkdirs()) {
                 throw new IOException("Cannot create dir " + dst);
@@ -3473,7 +3489,7 @@ public class Launcher extends StatefulActivity<LauncherState>
             File[] children = src.listFiles();
             if (children != null) {
                 for (File child : children) {
-                    copyRecursive(child, new File(dst, child.getName()));
+                    copyRecursive(child, new File(dst, child.getName()), depth + 1);
                 }
             }
         } else {
@@ -3494,6 +3510,261 @@ public class Launcher extends StatefulActivity<LauncherState>
             }
         }
         file.delete();
+    }
+
+    /**
+     * FDE fork: copies the files and folders referenced by the given content URIs (e.g. files
+     * dragged from DocumentsUI via a system-level drag & drop) into the desktop folder. This is
+     * a pure COPY: the source files/folders are never deleted. After the copies complete, the
+     * desktop is refreshed so the copied entries appear as ITEM_TYPE_DOCUMENT /
+     * ITEM_TYPE_DIRECTORY icons.
+     *
+     * <p>Works off the main thread; {@code permissions} (obtained from the drag event) are kept
+     * valid for the duration of the copy and released when done.
+     *
+     * @param uris list of content URIs whose bytes should be copied to the desktop.
+     * @param permissions drag-and-drop permissions covering {@code uris}, or null.
+     */
+    public void copyUrisToDesktop(List<Uri> uris, @Nullable DragAndDropPermissions permissions) {
+        copyUrisToDesktop(uris, permissions, null);
+    }
+
+    public void copyUrisToDesktop(
+            List<Uri> uris,
+            @Nullable DragAndDropPermissions permissions,
+            @Nullable int[] dropCell) {
+        if (uris == null || uris.isEmpty()) {
+            if (permissions != null) {
+                try { permissions.release(); } catch (Exception ignored) { }
+            }
+            return;
+        }
+        final List<Uri> copySrcs = new ArrayList<>(uris);
+        final int[] requestedDropCell = (dropCell == null) ? null : dropCell.clone();
+        new Thread(() -> {
+            try {
+                File desktopDir = new File(FileUtils.getAllDesktopPath());
+                if (!desktopDir.exists() && !desktopDir.mkdirs()) {
+                    Log.e(TAG, "copyUrisToDesktop: cannot create desktop dir " + desktopDir);
+                    return;
+                }
+                int copied = 0;
+                for (Uri uri : copySrcs) {
+                    try {
+                        String name = resolveStreamDisplayName(uri);
+                        if (name == null || name.isEmpty()) {
+                            Log.w(TAG, "copyUrisToDesktop: cannot resolve name for " + uri);
+                            continue;
+                        }
+                        File dst = pasteDestinationFor(desktopDir, new File(name));
+                        if (isUriDirectory(uri)) {
+                            // FDE fork: folders are copied recursively (see copyUriDirectory);
+                            // the source folder is left intact, just like plain files.
+                            copyUriDirectory(uri, dst);
+                        } else {
+                            copyUriStreamToFile(uri, dst);
+                        }
+                        Log.d(TAG, "copyUrisToDesktop " + uri + " -> " + dst);
+                        copied++;
+                    } catch (Exception e) {
+                        Log.e(TAG, "copyUrisToDesktop: failed for " + uri, e);
+                    }
+                }
+                Log.d(TAG, "copyUrisToDesktop: copied " + copied + "/" + copySrcs.size());
+                if (copied > 0) {
+                    runOnUiThread(() -> refreshDesktopFiles(Launcher.this, requestedDropCell));
+                }
+            } finally {
+                if (permissions != null) {
+                    try { permissions.release(); } catch (Exception ignored) { }
+                }
+            }
+        }, "desktop-drag-copy").start();
+    }
+
+    /**
+     * Resolves a display name for a content URI, preferring the provider's
+     * {@link android.provider.OpenableColumns#DISPLAY_NAME} and falling back to the last path
+     * segment of the URI (stripping any document-id prefix such as {@code primary:}).
+     */
+    private String resolveStreamDisplayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(
+                uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String name = cursor.getString(idx);
+                    if (name != null && !name.isEmpty()) {
+                        return name;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        String last = uri.getLastPathSegment();
+        if (last != null) {
+            int slash = last.lastIndexOf('/');
+            if (slash >= 0) {
+                last = last.substring(slash + 1);
+            }
+            int colon = last.indexOf(':');
+            if (colon >= 0 && colon < last.length() - 1) {
+                last = last.substring(colon + 1);
+            }
+            return last;
+        }
+        return "file_" + System.currentTimeMillis();
+    }
+
+    /**
+     * Streams the bytes of a content URI into the given file, using the drag-and-drop granted URI
+     * read permission (still valid within {@link #copyUrisToDesktop}).
+     */
+    private void copyUriStreamToFile(Uri uri, File dst) throws IOException {
+        try (InputStream in = getContentResolver().openInputStream(uri);
+             FileOutputStream out = new FileOutputStream(dst)) {
+            if (in == null) {
+                throw new IOException("null input stream for " + uri);
+            }
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+        }
+    }
+
+    /** FDE fork: guard against symlink loops when copying folder trees. */
+    private static final int MAX_COPY_DEPTH = 256;
+
+    /**
+     * FDE fork: whether the document referenced by {@code uri} is a directory. Prefers the
+     * provider's MIME type and falls back to probing the filesystem for providers that use
+     * plain file paths as document ids (e.g. the Linux volume provider).
+     */
+    private boolean isUriDirectory(Uri uri) {
+        if (DocumentsContract.isDocumentUri(this, uri)) {
+            try (Cursor cursor = getContentResolver().query(
+                    uri, new String[]{DocumentsContract.Document.COLUMN_MIME_TYPE},
+                    null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int idx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
+                    if (idx >= 0) {
+                        String mime = cursor.getString(idx);
+                        if (mime != null) {
+                            return DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        File file = resolveDocumentPath(uri);
+        return file != null && file.isDirectory();
+    }
+
+    /**
+     * FDE fork: maps a content document uri to a real filesystem path when the provider uses
+     * plain paths (Linux volume) or "volume:path" ids (external storage); null otherwise.
+     */
+    @Nullable
+    private File resolveDocumentPath(Uri uri) {
+        try {
+            if (!DocumentsContract.isDocumentUri(this, uri)) {
+                return null;
+            }
+            String docId = DocumentsContract.getDocumentId(uri);
+            if (docId.startsWith("/")) {
+                return new File(docId);
+            }
+            int colon = docId.indexOf(':');
+            if (colon > 0 && "primary".equals(docId.substring(0, colon))) {
+                File base = Environment.getExternalStorageDirectory();
+                if (base != null) {
+                    return new File(base, docId.substring(colon + 1));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * FDE fork: copies the folder tree behind a document uri into {@code dst} (a pure copy,
+     * the source folder is left intact). Prefers a direct filesystem copy when the provider
+     * maps document ids to real paths; falls back to walking the tree via DocumentsContract.
+     */
+    private void copyUriDirectory(Uri dirUri, File dst) throws IOException {
+        File src = resolveDocumentPath(dirUri);
+        if (copiesIntoItself(src, dst)) {
+            Log.w(TAG, "copyUriDirectory: skipping " + dirUri
+                    + " (would copy a folder into itself)");
+            return;
+        }
+        if (src != null && src.isDirectory()) {
+            copyRecursive(src, dst);
+            return;
+        }
+        copyDocumentTree(dirUri, dst, 0);
+    }
+
+    /**
+     * FDE fork: true if copying {@code src} into {@code dst} would make the source folder a
+     * parent of its own copy (dropping a folder onto the desktop that contains it).
+     */
+    private boolean copiesIntoItself(@Nullable File src, File dst) {
+        if (src == null) {
+            return false;
+        }
+        try {
+            File s = src.getCanonicalFile();
+            File d = dst.getCanonicalFile();
+            return d.equals(s) || d.getPath().startsWith(s.getPath() + File.separator);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /**
+     * FDE fork: DocumentsContract-based recursive folder copy for providers whose document
+     * ids are not real filesystem paths.
+     */
+    private void copyDocumentTree(Uri dirUri, File dstDir, int depth) throws IOException {
+        if (depth > MAX_COPY_DEPTH) {
+            Log.w(TAG, "copyDocumentTree: depth limit reached, skipping " + dirUri);
+            return;
+        }
+        if (!dstDir.exists() && !dstDir.mkdirs()) {
+            throw new IOException("Cannot create dir " + dstDir);
+        }
+        String authority = dirUri.getAuthority();
+        String parentDocId = DocumentsContract.getDocumentId(dirUri);
+        try (Cursor cursor = getContentResolver().query(
+                DocumentsContract.buildChildDocumentsUri(authority, parentDocId),
+                new String[]{
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                },
+                null, null, null)) {
+            if (cursor == null) {
+                throw new IOException("Cannot query children of " + dirUri);
+            }
+            while (cursor.moveToNext()) {
+                String childDocId = cursor.getString(0);
+                String childName = cursor.getString(1);
+                String childMime = cursor.getString(2);
+                if (childDocId == null || childName == null || childName.isEmpty()) {
+                    continue;
+                }
+                Uri childUri = DocumentsContract.buildDocumentUri(authority, childDocId);
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(childMime)) {
+                    copyDocumentTree(childUri, new File(dstDir, childName), depth + 1);
+                } else {
+                    copyUriStreamToFile(childUri, new File(dstDir, childName));
+                }
+            }
+        }
     }
 
     public void gotoDocApp(String method,String title){
@@ -3647,9 +3918,41 @@ public class Launcher extends StatefulActivity<LauncherState>
 
 
    public void refreshDesktopFiles(Context context){
+        refreshDesktopFiles(context, null);
+   }
+
+   /**
+    * FDE fork: like {@link #refreshDesktopFiles(Context)}, but places the icon(s) for the
+    * most recently copied desktop file(s) at the given grid cell (where the file was dropped)
+    * instead of the first auto-computed free cell. {@code dropCell} is a workspace grid cell
+    * {x, y}; when null the default auto-placement is used.
+    */
+   public void refreshDesktopFiles(Context context, @Nullable int[] dropCell){
+        final Point dropPoint =
+                (dropCell == null || dropCell.length < 2)
+                        ? null
+                        : new Point(dropCell[0], dropCell[1]);
         ExecutorService executorService = Executors.newFixedThreadPool(1);
         CompletableFuture<Integer> future = CompletableFuture.supplyAsync(() -> {
-            return addDesktopFiles(0,null);
+            if (dropPoint == null) {
+                return addDesktopFiles(0, null);
+            }
+            // addDesktopFiles() walks desktop files oldest->newest and, for each newly added file,
+            // consumes the next Point from `listIdle` in order (starting at index 0). Prepending
+            // the drop cell therefore guarantees the first newly materialized file — the file the
+            // user just dragged onto the desktop — lands exactly where they let go of it; any
+            // extra dropped files then fill the following free cells.
+            List<Point> points = new ArrayList<>();
+            points.add(dropPoint);
+            List<Point> idle = FileUtils.getAllIdlePoints(context, getModel().getModelDbController());
+            if (idle != null) {
+                for (Point p : idle) {
+                    if (!p.equals(dropPoint)) {
+                        points.add(p);
+                    }
+                }
+            }
+            return addDesktopFiles(0, points);
         }, executorService);
 
         future.thenAccept(result -> {
