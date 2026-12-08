@@ -441,6 +441,14 @@ public class Launcher extends StatefulActivity<LauncherState>
 
     private List<WorkspaceItemInfo> mNewShortcutItems = new ArrayList<>();
     private final Object mFdeInitLock = new Object();
+    // FDE fork: names claimed by an in-flight addDesktopFiles() pass. ModelWriter commits the
+    // inserted rows asynchronously, so when several refresh passes run back-to-back (the
+    // explicit refresh after a drop plus one IPC UPDATE_DESKTOP callback per file created
+    // while a folder is copied), a later pass can query the DB before an earlier pass's row
+    // is committed and insert the same entry a second time, showing two identical icons.
+    // Claiming the name synchronously closes that window; claims are released as soon as a
+    // pass sees the row in the DB again (or the file vanished from the desktop).
+    private final Set<String> mClaimedDesktopFiles = Collections.synchronizedSet(new HashSet<>());
     public static List<Map<String,Object>> listDeskTopLinux ;
     public static List<Map<String,Object>> listDeskTopAndroid;
     int countLinuxApp = 0;
@@ -3977,6 +3985,9 @@ public class Launcher extends StatefulActivity<LauncherState>
                 // Log.d(TAG, "refreshDesktopFiles  size  "+listTexts.size() + ",listTexts: "+listTexts + ",pos : "+pos);
                 for(Map<String,Object> mp : listTexts){
                     String fName = mp.get("title").toString();
+                    // FDE fork: row is in the DB now, an earlier pass's insert committed —
+                    // release the claim taken for it (see mClaimedDesktopFiles).
+                    mClaimedDesktopFiles.remove(fName);
                     File f = new File(documentId + fName);
                     if(!f.exists()){
                         // Log.d(TAG, "refreshDesktopFiles file not exists fName  "+fName );
@@ -4046,9 +4057,12 @@ public class Launcher extends StatefulActivity<LauncherState>
                     boolean found = false ;
                     if(listTexts != null){
                         found = listTexts.stream().anyMatch(item -> f.getName().equals(item.get("title").toString()));
-                    } 
-                    
-                    if(!found){
+                    }
+
+                    // FDE fork: `mClaimedDesktopFiles.add()` doubles as dedup for entries
+                    // claimed by a concurrent pass whose DB row is not committed yet — a plain
+                    // `found` check would miss them and insert the same icon a second time.
+                    if(!found && mClaimedDesktopFiles.add(f.getName())){
                         // Log.d(TAG, "refreshDesktopFiles: listIcons is null "+files.length  +" ,fname: "+f.getName());
                         WorkspaceItemInfo info = new WorkspaceItemInfo();
                       //  Point point = FileUtils.findNextFreePoint(this);
@@ -4099,7 +4113,13 @@ public class Launcher extends StatefulActivity<LauncherState>
                     .values().stream().collect(Collectors.toList());
 
                 for(WorkspaceItemInfo shortcut : uniqueList){
-                    insertOrUpdateFavorites(shortcut);
+                    try {
+                        insertOrUpdateFavorites(shortcut);
+                    } catch (RuntimeException e) {
+                        // FDE fork: release the claim so a later refresh pass can retry.
+                        mClaimedDesktopFiles.remove(shortcut.getTitle());
+                        throw e;
+                    }
                 }
 
                 new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
