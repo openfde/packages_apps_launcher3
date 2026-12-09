@@ -441,4 +441,24 @@
     </string>
     <!-- Description for the Ambient Cue accessibility action label for autofilling. [CHAR LIMIT=NONE] -->
     <string name="ambient_cue_autofill_action">autofill</string>
+
+    <!-- Desk switcher strip: label under/inside a desk thumbnail. [CHAR LIMIT=20] -->
+    <string name="desk_card_title">Desktop %1$d</string>
+    <!-- Desk switcher strip: accessibility description of a desk thumbnail. [CHAR LIMIT=NONE] -->
+    <string name="desk_card_content_description">Desktop %1$d, %2$d windows</string>
+    <!-- Desk switcher strip: appended to the description of the desk currently on screen. [CHAR LIMIT=NONE] -->
+    <string name="desk_card_current_suffix">, current desktop</string>
+    <!-- Desk switcher strip: accessibility action that closes a desk. [CHAR LIMIT=NONE] -->
+    <string name="desk_card_close_action">Close Desktop %1$d</string>
+    <!-- Desk switcher strip: badge on the desk that always exists. [CHAR LIMIT=4] -->
+    <string name="desk_card_primary_badge">Main</string>
+    <!-- Desk switcher strip: badge on a card that stands for a fullscreen window. [CHAR LIMIT=8] -->
+    <string name="desk_card_fullscreen_badge">Full screen</string>
+    <string name="desk_window_minimized_badge">Minimized</string>
+    <!-- Desk switcher strip: content description of the card that creates a new desk. [CHAR LIMIT=NONE] -->
+    <string name="desk_card_add_content_description">New desktop</string>
+    <!-- Toast shown after a window was moved to another desk. [CHAR LIMIT=NONE] -->
+    <string name="desk_task_moved_toast">Moved to Desktop %1$d</string>
+    <!-- Hint shown in the middle of a desk without any windows. [CHAR LIMIT=NONE] -->
+    <string name="desk_empty_hint">No windows on this desktop</string>
 </resources>

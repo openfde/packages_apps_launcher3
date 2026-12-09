@@ -55,6 +55,7 @@ import com.android.launcher3.display.DisplayController
 import com.android.launcher3.statehandlers.DesktopVisibilityController.Companion.INACTIVE_DESK_ID
 import com.android.launcher3.statehandlers.DesktopVisibilityController.DesktopVisibilityListener
 import com.android.launcher3.statemanager.BaseState
+import com.android.launcher3.uioverrides.QuickstepLauncher
 import com.android.launcher3.util.IntArray
 import com.android.launcher3.util.RunnableList
 import com.android.launcher3.util.SafeCloseable
@@ -471,8 +472,17 @@ constructor(
         }
     }
 
+    private fun activeCustomRecents() =
+        (recentsView.container as? QuickstepLauncher)
+            ?.getCustomRecentsRootView()
+            ?.takeIf { it.isOverviewOpen }
+
     override fun onDeskAdded(displayId: Int, deskId: Int) {
         if (displayId != this.displayId) return
+        activeCustomRecents()?.let {
+            it.onExternalTasksChanged()
+            return
+        }
 
         with(recentsView) {
             if (getDesktopTaskViewForDeskId(deskId) != null) {
@@ -523,6 +533,10 @@ constructor(
 
     override fun onDeskRemoved(displayId: Int, deskId: Int) {
         if (displayId != this.displayId) return
+        activeCustomRecents()?.let {
+            it.onExternalTasksChanged()
+            return
+        }
 
         // We need to distinguish between desk removals that are triggered from outside of
         // overview vs. the ones that were initiated from overview by dismissing the
@@ -533,6 +547,9 @@ constructor(
     }
 
     override fun onActiveDeskChanged(displayId: Int, newActiveDesk: Int, oldActiveDesk: Int) {
+        if (displayId == this.displayId && activeCustomRecents() != null) {
+            return
+        }
         if (betterDeskDeactivationInRecentsTransition()) return
         if (!isInDesktopFirstMode()) return
         if (displayId != this.displayId) return
@@ -554,6 +571,13 @@ constructor(
         displayId: Int,
         deskId: Int,
     ) {
+        if (displayId == this.displayId) {
+            activeCustomRecents()?.let {
+                // Moving a window between desks inside custom overview must NOT close overview.
+                it.onExternalTasksChanged()
+                return
+            }
+        }
         if (!betterDeskDeactivationInRecentsTransition()) return
         if (!isInDesktopFirstMode()) return
         if (displayId != this.displayId) return

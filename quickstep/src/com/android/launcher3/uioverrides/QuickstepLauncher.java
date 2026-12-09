@@ -105,6 +105,7 @@ import android.util.SparseArray;
 import android.view.Display;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AnalogClock;
@@ -229,6 +230,8 @@ import com.android.quickstep.views.OverviewActionsView;
 import com.android.quickstep.views.RecentsView;
 import com.android.quickstep.views.RecentsViewContainer;
 import com.android.quickstep.views.TaskView;
+import com.android.quickstep.views.customrecents.CustomRecentsConfig;
+import com.android.quickstep.views.customrecents.CustomRecentsRootView;
 import com.android.quickstep.window.RecentsWindowManager;
 import com.android.systemui.animation.back.FlingOnBackAnimationCallback;
 import com.android.systemui.shared.recents.model.Task;
@@ -291,6 +294,7 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
     private QuickstepTransitionManager mAppTransitionManager;
 
     private OverviewActionsView<?> mActionsView;
+    private @Nullable CustomRecentsRootView mCustomRecentsRootView;
     private SysUIConnectionTracker mSysUIConnectionTracker;
     // Can be set from taskbar ui thread, read access has to follow below pattern
     //   TaskbarInteractor it = mTaskbarInteractor;    //   if (ti != null) { ti.xxx(); }
@@ -421,6 +425,23 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
         mActionsView.updateDimension(getDeviceProfile(), overviewPanel.getLastComputedTaskSize());
         mActionsView.updateVerticalMargin(DisplayController.getNavigationMode(this));
         mActionsView.setVisibility(View.GONE);
+
+        mCustomRecentsRootView = findViewById(R.id.custom_recents_root);
+        if (mCustomRecentsRootView != null) {
+            mCustomRecentsRootView.setHostCallback(new CustomRecentsRootView.HostCallback() {
+                @Override
+                public void onCustomRecentsClosed() {
+                    if (getStateManager().getState() != NORMAL) {
+                        getStateManager().goToState(NORMAL, false);
+                    }
+                }
+
+                @Override
+                public DeviceProfile getHostDeviceProfile() {
+                    return getDeviceProfile();
+                }
+            });
+        }
 
         mAppTransitionManager = buildAppTransitionManager();
         mAppTransitionManager.registerRemoteAnimations();
@@ -706,8 +727,23 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
         mHotseatPredictionController.onItemPinnedFromContextMenu();
     }
 
+    /** Returns the custom single-screen Recents overlay view if inflated. */
+    public @Nullable CustomRecentsRootView getCustomRecentsRootView() {
+        return mCustomRecentsRootView;
+    }
+
+    /** Whether custom single-screen Recents is currently open on this Launcher. */
+    public boolean isCustomRecentsActive() {
+        return CustomRecentsConfig.ENABLED
+                && mCustomRecentsRootView != null
+                && mCustomRecentsRootView.isOverviewOpen();
+    }
+
     @Override
     public void onDestroy() {
+        if (mCustomRecentsRootView != null && mCustomRecentsRootView.isOverviewOpen()) {
+            mCustomRecentsRootView.cancelAndHide();
+        }
         unregisterReceiver(mAppOverlayReceiver);
         if (mAppTransitionManager != null) {
             mAppTransitionManager.onActivityDestroyed();
@@ -839,7 +875,40 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
                 animController -> getStateManager().setCurrentUserControlledAnimation(
                         animController)));
         list.add(new TaskViewDismissTouchController<>(this));
-        return list.toArray(new TouchController[list.size()]);
+        TouchController[] result = new TouchController[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            final TouchController delegate = list.get(i);
+            // Keep DragController untouched for normal desktop icon dragging; guard all overview
+            // and state touch controllers so they never hijack drags inside CustomRecentsRootView.
+            result[i] = (i == 0) ? delegate : new TouchController() {
+                @Override
+                public boolean onControllerInterceptTouchEvent(MotionEvent ev) {
+                    if (isCustomRecentsActive()) {
+                        return false;
+                    }
+                    return delegate.onControllerInterceptTouchEvent(ev);
+                }
+
+                @Override
+                public boolean onControllerTouchEvent(MotionEvent ev) {
+                    if (isCustomRecentsActive()) {
+                        return false;
+                    }
+                    return delegate.onControllerTouchEvent(ev);
+                }
+
+                @Override
+                public String dump() {
+                    return delegate.dump();
+                }
+
+                @Override
+                public void onTouchControllerDestroyed() {
+                    delegate.onTouchControllerDestroyed();
+                }
+            };
+        }
+        return result;
     }
 
     @Override
@@ -999,6 +1068,9 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
 
     @Override
     protected void onStop() {
+        if (mCustomRecentsRootView != null && mCustomRecentsRootView.isOverviewOpen()) {
+            mCustomRecentsRootView.cancelAndHide();
+        }
         super.onStop();
         TaskbarInteractor ti = mTaskbarInteractor;
         if (ti != null) {
@@ -1098,6 +1170,9 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (mCustomRecentsRootView != null && mCustomRecentsRootView.handleKeyEvent(event)) {
+            return true;
+        }
         return tryHandleBackKey(event) || super.dispatchKeyEvent(event);
     }
 
@@ -1397,6 +1472,10 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
 
     @Override
     public float[] getNormalOverviewScaleAndOffset() {
+        if (CustomRecentsConfig.ENABLED) {
+            // Match CustomRecents single-stage layout: 1:1 scale, no adjacent cards peeking.
+            return new float[] {1f, 1f};
+        }
         return DisplayController.getNavigationMode(this).hasGestures
                 ? new float[] {1, 1} : new float[] {1.1f, NO_OFFSET};
     }

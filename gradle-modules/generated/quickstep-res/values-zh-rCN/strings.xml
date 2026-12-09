@@ -187,4 +187,14 @@
     <string name="ambient_cue_icon_content_description" msgid="6470228671884918485">"情境建议图标"</string>
     <string name="ambientcue_long_press_edu_text" msgid="2399090372677751105">"轻触并按住即可查看建议是如何生成的"</string>
     <string name="ambient_cue_autofill_action" msgid="5880997492149716614">"自动填充"</string>
+    <string name="desk_card_title">"桌面 %1$d"</string>
+    <string name="desk_card_content_description">"桌面 %1$d，%2$d 个窗口"</string>
+    <string name="desk_card_current_suffix">"，当前桌面"</string>
+    <string name="desk_card_close_action">"关闭桌面 %1$d"</string>
+    <string name="desk_card_primary_badge">"主"</string>
+    <string name="desk_card_fullscreen_badge">"全屏"</string>
+    <string name="desk_window_minimized_badge">"已最小化"</string>
+    <string name="desk_card_add_content_description">"新建桌面"</string>
+    <string name="desk_task_moved_toast">"已移动到桌面 %1$d"</string>
+    <string name="desk_empty_hint">"这个桌面还没有窗口"</string>
 </resources>
