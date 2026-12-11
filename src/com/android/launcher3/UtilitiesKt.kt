@@ -225,10 +225,21 @@ object UtilitiesKt {
      */
     @JvmStatic
     fun drawWorkspaceItemSelectionHighlight(canvas: Canvas, view: View) {
-        // Use the fixed fill color (light_grep = #33A4A9B2) for the selection highlight instead of a
-        // wallpaper-derived color, so the box looks the same on every wallpaper.
-        val selectionColor = view.context.getColor(R.color.light_grep)
+        drawWorkspaceItemHighlight(canvas, view, view.context.getColor(R.color.light_grep))
+    }
 
+    /**
+     * Draws a mouse-hover highlight around a home screen item. Desktop icons no longer grow while
+     * the pointer is over them; instead they get the same boxed highlight as the selection, filled
+     * with the hover color (light_hover_grep).
+     */
+    @JvmStatic
+    fun drawWorkspaceItemHoverHighlight(canvas: Canvas, view: View) {
+        drawWorkspaceItemHighlight(canvas, view, view.context.getColor(R.color.light_hover_grep))
+    }
+
+    /** Shared implementation of the selection and hover highlights. */
+    private fun drawWorkspaceItemHighlight(canvas: Canvas, view: View, selectionColor: Int) {
         val backgroundPaint =
             Paint().apply {
                 color = selectionColor
@@ -260,19 +271,5 @@ object UtilitiesKt {
             radiusY,
             backgroundPaint,
         )
-
-        // val outlinePaint =
-        //     Paint().apply {
-        //         color = selectionColor
-        //         style = Paint.Style.STROKE
-        //         strokeWidth = 2f
-        //         isAntiAlias = true
-        //     }
-        // canvas.drawRoundRect(
-        //     backgroundRect,
-        //     HIGHLIGHT_CORNER_RADIUS,
-        //     HIGHLIGHT_CORNER_RADIUS,
-        //     outlinePaint,
-        // )
     }
 }

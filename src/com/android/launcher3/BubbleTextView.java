@@ -24,6 +24,7 @@ import static com.android.launcher3.BubbleTextView.RunningAppState.MINIMIZED;
 import static com.android.launcher3.BubbleTextView.RunningAppState.RUNNING;
 import static com.android.launcher3.Flags.enableContrastTiles;
 import static com.android.launcher3.Flags.enableScalabilityForDesktopExperience;
+import static com.android.launcher3.UtilitiesKt.drawWorkspaceItemHoverHighlight;
 import static com.android.launcher3.UtilitiesKt.drawWorkspaceItemSelectionHighlight;
 import static com.android.launcher3.graphics.AutomatedIconDelegate.newAutomatedIcon;
 import static com.android.launcher3.graphics.PreloadIconDelegate.extractPreloadDelegate;
@@ -1210,6 +1211,16 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
     }
 
     @Override
+    public void onHoverChanged(boolean hovered) {
+        super.onHoverChanged(hovered);
+        // Desktop icons no longer grow on hover (the icon drawable's hover-scale is disabled for
+        // the workspace display), so the hover highlight box is drawn in
+        // drawSelectedBackgroundIfNecessary. Nothing else redraws the view on hover state changes,
+        // so invalidate explicitly (mirrors FolderIcon/AppPairIcon).
+        invalidate();
+    }
+
+    @Override
     public void onDraw(Canvas canvas) {
         drawSelectedBackgroundIfNecessary(canvas);
 
@@ -1222,11 +1233,17 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
         // FolderIcons and AppPairIcons draw the workspace highlight themselves.
         // Draw for both mouse selection (isSelected) and Tab-key focus (isFocused), using the same
         // highlight so that the two boxes are always identical in size and style.
-        if ((isSelected() || isFocused())
+        if ((isSelected() || isFocused() || isHovered())
                 && !(getParent() instanceof FolderIcon)
                 && !(getParent() instanceof AppPairIcon)
                 && UtilitiesKt.isHomeScreenItemView(this)) {
-            drawWorkspaceItemSelectionHighlight(canvas, this);
+            // Desktop icons use a hover highlight (without growing) while the pointer is over them;
+            // the selection/focus highlight takes precedence over the hover highlight.
+            if (isSelected() || isFocused()) {
+                drawWorkspaceItemSelectionHighlight(canvas, this);
+            } else if (isHovered()) {
+                drawWorkspaceItemHoverHighlight(canvas, this);
+            }
         }
     }
 
@@ -1731,7 +1748,10 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
         mIcon = icon;
         if (mIcon != null) {
             mIcon.setVisible(getWindowVisibility() == VISIBLE && isShown(), false);
-            mIcon.setHoverScaleEnabledForDisplay(mDisplay != DISPLAY_TASKBAR);
+            // Desktop icons must not grow on hover (they use a hover highlight box instead), so
+            // disable the drawable's hover-scale for the workspace display.
+            mIcon.setHoverScaleEnabledForDisplay(
+                    mDisplay != DISPLAY_TASKBAR && mDisplay != DISPLAY_WORKSPACE);
         }
     }
 

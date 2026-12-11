@@ -78,6 +78,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Parcelable;
 import android.os.Process;
+import android.provider.DocumentsContract;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.util.SparseArray;
@@ -1896,8 +1897,10 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
         mMultiDragCluster = MultiDragCluster.capture(mLauncher, child);
 
         if (mMultiDragCluster == null) {
-            // An item which is picked up is being moved, so it must not stay selected.
-            child.setSelected(false);
+            // A single-item drag is starting (the picked-up item is not part of a multi-selection),
+            // so drop the whole current selection: any previously selected icon must not stay
+            // highlighted while a different item is being moved.
+            clearItemSelection();
         }
 
         mDragInfo = cellInfo;
@@ -1995,15 +1998,35 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
                 return null;
             }
             Uri uri = FileProvider.getUriForFile(mLauncher, ImageActionUtils.AUTHORITY, file);
-            return new ClipData(
+            ClipData clip = new ClipData(
                     /* label= */ "",
                     getDocumentDragMimeTypes(FileUtils.getMimeType(file)),
                     new ClipData.Item(uri));
+
+            // FDE fork: additionally expose the file through DocumentsUI's Linux-volume documents
+            // provider so that dragging the desktop file into a DocumentsUI folder copies it with
+            // DocumentsUI's normal (document-URI based) copy pipeline. The FileProvider item above
+            // is kept first so chat apps (WeChat/QQ) keep receiving the URI they already handle;
+            // DocumentsUI simply skips the FileProvider item and copies the document URI below.
+            Uri docUri = DocumentsContract.buildDocumentUri(
+                    DOCUMENTS_FUSIONVOLUME_AUTHORITY, file.getAbsolutePath());
+            if (docUri != null) {
+                clip.addItem(new ClipData.Item(docUri));
+            }
+            return clip;
         } catch (Exception e) {
             Log.e(TAG, "getClipDataForDesktopDocument: failed for " + item, e);
             return null;
         }
     }
+
+    /**
+     * FDE fork: authority of DocumentsUI's Linux-volume DocumentsProvider
+     * (com.android.documentsui.provider.LinuxRootProvider), used to hand Desktop files to
+     * DocumentsUI in the form of document URIs it can copy directly.
+     */
+    private static final String DOCUMENTS_FUSIONVOLUME_AUTHORITY =
+            "com.android.documentsui.fusionvolume";
 
     /**
      * Picks the ClipDescription MIME types for a dragged desktop file.
@@ -2212,13 +2235,14 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
                 if (!payload.isAcceptable()) {
                     return false;
                 }
-                // App launch payloads are converted to a workspace item on drop; URIs are only
-                // accepted when the home screen files feature can move them to the home screen.
-                if (!(payload instanceof SystemDragItemInfo.AppLaunchPayload)
-                        && (!(payload instanceof SystemDragItemInfo.UriListPayload uriListPayload)
-                                || !HomeScreenFilesProvider.INSTANCE
-                                        .get(mLauncher)
-                                        .canMoveToHomeScreen(uriListPayload.getUriList()))) {
+                // App launch payloads are converted to a workspace item on drop. URIs are accepted
+                // regardless of the home screen files provider: on this fork they are copied into
+                // the desktop folder and their icons are created by refreshDesktopFiles(), so they
+                // don't need a grid cell here.
+                if (payload instanceof SystemDragItemInfo.UriListPayload) {
+                    return true;
+                }
+                if (!(payload instanceof SystemDragItemInfo.AppLaunchPayload)) {
                     return false;
                 }
             }
@@ -3335,6 +3359,23 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
     }
 
     /**
+     * FDE fork: copies the files carried by a system-level {@link SystemDragItemInfo.UriListPayload}
+     * (e.g. files dragged from DocumentsUI) into the desktop folder. {@link Launcher#copyUrisToDesktop}
+     * performs the copy off the main thread and triggers a desktop refresh so the copied files show
+     * up as ITEM_TYPE_DOCUMENT icons. The drag is always a copy; the source files are left intact.
+     */
+    private void dragUrisToDesktop(SystemDragItemInfo.UriListPayload payload, @Nullable int[] dropCell) {
+        final List<Uri> uriList = payload.getUriList();
+        if (uriList == null || uriList.isEmpty()) {
+            if (payload.getPermissions() != null) {
+                payload.getPermissions().release();
+            }
+            return;
+        }
+        mLauncher.copyUrisToDesktop(uriList, payload.getPermissions(), dropCell);
+    }
+
+    /**
      * Drop an item that didn't originate on one of the workspace screens.
      * It may have come from Launcher (e.g. from all apps or customize), or it may have
      * come from another app altogether.
@@ -3343,6 +3384,32 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
      * to add an item to one of the workspace screens.
      */
     private void onDropExternal(final int[] touchXY, final CellLayout cellLayout, DragObject d) {
+        // FDE fork: system drags of files (e.g. from DocumentsUI) are copied into the desktop
+        // folder instead of creating a home-screen file item; refreshDesktopFiles() materializes
+        // the resulting ITEM_TYPE_DOCUMENT icons. The icon is placed at the grid cell nearest to
+        // where the mouse was dropped (touchXY), so the file shows up where the user let go of it.
+        if (d.dragInfo instanceof SystemDragItemInfo dragInfo
+                && dragInfo.getPayload() instanceof SystemDragItemInfo.UriListPayload payload) {
+            int[] dropCell = null;
+            if (touchXY != null && cellLayout != null && !mLauncher.isHotseatLayout(cellLayout)) {
+                // Side-effect free: nearest grid cell to the pointer, only honored if that cell is
+                // actually free (otherwise addDesktopFiles() falls back to auto-placement).
+                mTargetCell = findNearestArea(touchXY[0], touchXY[1], 1, 1, cellLayout, mTargetCell);
+                if (mTargetCell[0] >= 0 && mTargetCell[1] >= 0
+                        && cellLayout.isRegionVacant(mTargetCell[0], mTargetCell[1], 1, 1)) {
+                    dropCell = new int[]{mTargetCell[0], mTargetCell[1]};
+                }
+            }
+            // FDE fork: this path performs no drop animation for the system drag ghost
+            // (LauncherDragView), but DragObject.deferDragViewCleanupPostAnimation defaults to
+            // true here, so DragController.endDrag() defers removing the ghost to a drop
+            // animation that never runs and the ghost is left behind as a blank box. Clear the
+            // flag so the drag view is removed immediately after the drop.
+            d.deferDragViewCleanupPostAnimation = false;
+            dragUrisToDesktop(payload, dropCell);
+            return;
+        }
+
         final int container = mLauncher.isHotseatLayout(cellLayout)
                 ? CONTAINER_HOTSEAT
                 : CONTAINER_DESKTOP;

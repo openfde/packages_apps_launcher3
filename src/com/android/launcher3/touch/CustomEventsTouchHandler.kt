@@ -16,6 +16,7 @@
 
 package com.android.launcher3.touch
 
+import android.content.Context
 import android.os.Handler
 import android.view.GestureDetector
 import android.view.InputDevice
@@ -29,7 +30,7 @@ import com.android.launcher3.touch.CustomActionsListener.Companion.ACTION_POPUP_
 import com.android.launcher3.touch.CustomActionsListener.Companion.ACTION_START_DRAG
 import com.android.launcher3.util.TouchUtil
 import kotlin.math.abs
-
+import android.util.Log;
 /**
  * Handles touch events to trigger custom actions on a view, based on gestures like taps, long
  * presses, and mouse-specific interactions like right clicks and drags.
@@ -72,10 +73,12 @@ class CustomEventsTouchHandler(
 
     override var customActionsListener: CustomActionsListener? = null
 
+
     // When true (not enabled by any production code path), the mouse movement of a click-and-drag
     // will NOT start a drag; dragging is then only possible through this view's own long-press
     // handling. When false (default), holding the primary button for MOUSE_DRAG_START_DELAY_MILLIS
     // and then moving starts a drag immediately.
+
     public var enableMouseLongPressForDrag = false
 
     /**
@@ -110,6 +113,7 @@ class CustomEventsTouchHandler(
         // exceed the touch slop) from being mistaken for a drag; a misclassified drag swallows the
         // tap, so a double click only registers one click and the app never launches on the second
         // click (previously a fast double-click needed a third click to open).
+
         if (isMouse) {
             handleMouseEvent(event)
             return true
@@ -120,6 +124,7 @@ class CustomEventsTouchHandler(
         return true
     }
 
+   
     /**
      * Explicit state machine for mouse / trackpad (both reported as SOURCE_MOUSE) gestures.
      *
@@ -128,7 +133,9 @@ class CustomEventsTouchHandler(
      * slop, so short presses are never interpreted as drags; UP delivers a click (ACTION_LAUNCH)
      * unless the gesture was a right-click or had already become a drag.
      */
+
     private fun handleMouseEvent(event: MotionEvent) {
+        Log.d("CustomEventsTouchHandler", "handleMouseEvent: $event.actionMasked x ${event.x} y ${event.y}")
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
@@ -215,11 +222,10 @@ class CustomEventsTouchHandler(
         // click (mouse or trackpad physical click) must not start a drag. Otherwise the mistaken
         // drag would swallow the tap (its UP becomes an ACTION_CANCEL), so a fast double-click
         // would only register one click and never launch (it used to need a third click).
-        if (event.eventTime - event.downTime < MOUSE_DRAG_START_DELAY_MILLIS) {
-            return false
-        }
-        val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop
-        return abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop
+
+        //鼠标拖拽的起始距离，方便拖拽
+        val threshold = mouseDragStartDistance(view.context)
+        return abs(event.x - downX) > threshold || abs(event.y - downY) > threshold
     }
 
     private fun isMouseEvent(event: MotionEvent): Boolean {
@@ -233,6 +239,11 @@ class CustomEventsTouchHandler(
          * double click produces two clean clicks which lets the workspace double-click handler
          * launch the app. Holding the button at least this long and then moving starts a drag.
          */
-        const val MOUSE_DRAG_START_DELAY_MILLIS = 200L
+
+        //减小鼠标拖拽的起始距离，方便拖拽
+        internal fun mouseDragStartDistance(context: Context): Float {
+            val density = context.resources.displayMetrics.density
+            return 2f * density
+        }
     }
 }

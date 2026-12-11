@@ -60,6 +60,8 @@ import com.android.launcher3.util.RunnableList;
 import com.android.launcher3.util.Themes;
 import com.android.launcher3.views.ActivityContext;
 import com.android.launcher3.views.BaseDragLayer;
+import android.util.Log;
+import com.android.launcher3.util.FileUtils;
 
 /**
  * A container for shortcuts to deep links and notifications associated with an app.
@@ -134,6 +136,8 @@ public abstract class ArrowPopup<T extends ActivityContext> extends AbstractFloa
 
     protected final int[] mColors;
 
+    private  Context mContext;
+
     // Overlay window hosting, used to render the popup above other applications' windows
     // (e.g. freeform windows covering the launcher). The popup and its arrow are added to
     // {@link #mOverlayHost}, a host frame positioned exactly over the drag layer so that all the
@@ -153,7 +157,7 @@ public abstract class ArrowPopup<T extends ActivityContext> extends AbstractFloa
         mActivityContext = (T) ActivityContext.lookupContext(context);
         mIsRtl = Utilities.isRtl(getResources());
         mElevation = getResources().getDimension(R.dimen.deep_shortcuts_elevation);
-
+        mContext = context;
         // Initialize arrow view
         final Resources resources = getResources();
         mArrowColor = getContext().getColor(R.color.materialColorSurfaceContainer);
@@ -194,10 +198,12 @@ public abstract class ArrowPopup<T extends ActivityContext> extends AbstractFloa
 
     public ArrowPopup(Context context, AttributeSet attrs) {
         this(context, attrs, 0);
+        mContext = context;;
     }
 
     public ArrowPopup(Context context) {
         this(context, null, 0);
+        mContext = context;
     }
 
     @Override
@@ -485,11 +491,18 @@ public abstract class ArrowPopup<T extends ActivityContext> extends AbstractFloa
         // Open above icon if there is room.
         int iconHeight = mTempRect.height();
         int y = mTempRect.top - height;
-        mIsAboveIcon = (maxHeightPx == 0 ? y
-                : (mTempRect.top - maxHeightPx)) > dragLayer.getTop() + insets.top;
+        int screenHeight =   getResources().getDisplayMetrics().heightPixels;
+        float scale = FileUtils.getDpiScale(mContext);
+       // mIsAboveIcon = (maxHeightPx == 0 ? y (mTempRect.top - maxHeightPx)) > dragLayer.getTop() + insets.top;
+        mIsAboveIcon = screenHeight - (mTempRect.top + iconHeight + height) < 160;
+        Log.d("ArrowPopup"," ArrowPopup: y = " + y + ", maxHeightPx = " + maxHeightPx + ", mTempRect.top = "
+                + mTempRect.top + ", height = " + height + ", iconHeight = "
+                + iconHeight +",mIsAboveIcon "+mIsAboveIcon + ", screenHeight = " + screenHeight + ", insets.top = " + insets.top + ",extraVerticalSpace "+extraVerticalSpace +",scale "+scale);        
         if (!mIsAboveIcon) {
             y = mTempRect.top + iconHeight + extraVerticalSpace;
-            height -= extraVerticalSpace;
+            //height -= extraVerticalSpace;
+        }else{
+            y = mTempRect.top  - height;
         }
 
         // Insets are added later, so subtract them now.
