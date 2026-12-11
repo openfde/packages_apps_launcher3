@@ -2553,7 +2553,7 @@ public class Launcher extends StatefulActivity<LauncherState>
     public void showDefaultOptions(float x, float y) {
         Rect pos = new Rect();
         pos.offsetTo((int) x, (int) y);
-        pos.inset(-20, -20);
+        // pos.inset(-20, -20);
         PopupContainer.Companion.showForMenuItems(
                 this,
                 getRootView(),
@@ -2568,7 +2568,7 @@ public class Launcher extends StatefulActivity<LauncherState>
             newOptionsPopupWindow.dismiss();
         }   
         newOptionsPopupWindow.setElevation(6f); 
-        newOptionsPopupWindow.showAtLocation(mScrimView, Gravity.NO_GRAVITY, (int)x, (int)y);
+        newOptionsPopupWindow.showAtLocation(mScrimView, Gravity.NO_GRAVITY, (int)x, (int)y );
     }
 
     public void hidePopWindowList(){
