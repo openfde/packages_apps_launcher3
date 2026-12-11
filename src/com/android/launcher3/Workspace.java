@@ -1897,8 +1897,10 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
         mMultiDragCluster = MultiDragCluster.capture(mLauncher, child);
 
         if (mMultiDragCluster == null) {
-            // An item which is picked up is being moved, so it must not stay selected.
-            child.setSelected(false);
+            // A single-item drag is starting (the picked-up item is not part of a multi-selection),
+            // so drop the whole current selection: any previously selected icon must not stay
+            // highlighted while a different item is being moved.
+            clearItemSelection();
         }
 
         mDragInfo = cellInfo;

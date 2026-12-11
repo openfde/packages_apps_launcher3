@@ -15,8 +15,6 @@
  */
 package com.android.launcher3.touch;
 
-import android.os.Handler;
-import android.os.Looper;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -50,9 +48,10 @@ import com.android.launcher3.WorkspaceSelectionManager.ItemSelectionType;
  * Two clicks in quick succession run the regular click action (launching the app, opening the
  * folder, ...).
  *
- * <p>Because a plain click has to wait for a possible second one, the selection is applied once the
- * double tap timeout has passed. This keeps a double tap from flashing the selection frame before
- * the item is launched. Modified clicks (Ctrl/Shift) apply their selection immediately.
+ * <p>A plain click applies its selection immediately, so the selection frame (and the deselection
+ * of the previously selected item) follows the click without waiting for the double tap timeout.
+ * The last click is still remembered so that a second click in quick succession is recognized as a
+ * double tap: it clears the selection and runs the regular click action (launch) instead.
  *
  * <p>Items which are not on the home screen (All Apps, items inside a folder, taskbar, widgets,
  * ...) are always forwarded to the default handler.
@@ -66,9 +65,8 @@ public class WorkspaceItemClickHandler implements OnClickListener {
     private static final boolean ENABLE_TAP_TO_SELECT = true;
 
     private final OnClickListener mDefaultHandler;
-    private final Handler mHandler = new Handler(Looper.getMainLooper());
 
-    /** The item of the last tap, which gets selected if no second tap follows in time. */
+    /** The item of the last click; a second click on it within the double tap timeout launches it. */
     @Nullable
     private View mPendingView;
     private long mLastTapTime;
@@ -84,8 +82,6 @@ public class WorkspaceItemClickHandler implements OnClickListener {
      * a fallback because some input setups do not report keyboard modifiers on mouse click events.
      */
     private int mModifierKeys;
-
-    private final Runnable mSelectPendingView = this::selectPendingView;
 
     public WorkspaceItemClickHandler(OnClickListener defaultHandler) {
         mDefaultHandler = defaultHandler;
@@ -159,17 +155,20 @@ public class WorkspaceItemClickHandler implements OnClickListener {
         cancelPendingSelection();
         mPendingView = v;
         mLastTapTime = now;
-        mHandler.postDelayed(mSelectPendingView, ViewConfiguration.getDoubleTapTimeout());
+        // Select immediately instead of waiting out the double tap timeout: the selection frame
+        // (and the deselection of the previously selected item) must follow the click without
+        // lagging behind. A double tap is still recognized above from the last-click bookkeeping,
+        // and it clears the selection before launching the item.
+        selectionManager(v).updateItemSelection(v, ItemSelectionType.SELECT_SINGLE);
     }
 
     /**
-     * Cancels a selection which is still waiting to be applied, so that a tap followed by another
-     * tap (on something else, or on the empty space of the home screen) does not select the
-     * first item.
+     * Resets the last-click bookkeeping, so that a subsequent click is never treated as the second
+     * tap of a double tap.
      */
     public void cancelPendingSelection() {
         mPendingView = null;
-        mHandler.removeCallbacks(mSelectPendingView);
+        mLastTapTime = 0;
     }
 
     /**
@@ -193,16 +192,6 @@ public class WorkspaceItemClickHandler implements OnClickListener {
         } else {
             selectionManager(v).updateItemSelection(v, ItemSelectionType.TOGGLE_SINGLE);
         }
-    }
-
-    private void selectPendingView() {
-        View view = mPendingView;
-        mPendingView = null;
-        // Skip items which have been removed, or which are being dragged.
-        if (view == null || !view.isAttachedToWindow() || view.getVisibility() != View.VISIBLE) {
-            return;
-        }
-        selectionManager(view).updateItemSelection(view, ItemSelectionType.SELECT_SINGLE);
     }
 
     private static WorkspaceSelectionManager selectionManager(View view) {
