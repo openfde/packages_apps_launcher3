@@ -440,7 +440,9 @@ public class TaskbarManagerImpl implements PluginListener<TaskbarPlugin> {
     private void applyTaskbarPlugin(TaskbarActivityContext taskbar,
             PerDisplayTaskbarResource resource, FrameLayout rootLayout) {
         TaskbarPlugin plugin = mTaskbarPlugin;
-        resource.setPluginMode(plugin != null);
+        boolean pluginMode = plugin != null;
+        resource.setPluginMode(pluginMode);
+        taskbar.setPluginMode(pluginMode);
         if (plugin != null) {
             // Hide the default taskbar (and its background) and let the plugin own the content.
             taskbar.getDragLayer().setVisibility(View.GONE);

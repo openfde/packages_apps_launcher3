@@ -118,8 +118,10 @@ constructor(
                                 clipDescription?.hasMimeType(SystemDragController.MIME_APP_LAUNCH) ==
                                     true
                             ) {
+                                val clipIntent = clipData?.getItemAt(0)?.intent
                                 SystemDragItemInfo.AppLaunchPayload(
-                                    packageName = clipData?.getItemAt(0)?.intent?.getPackage()
+                                    packageName = clipIntent?.getPackage(),
+                                    appName = clipIntent?.getStringExtra("appName"),
                                 )
                             } else {
                                 SystemDragItemInfo.UriListPayload(

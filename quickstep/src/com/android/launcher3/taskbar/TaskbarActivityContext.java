@@ -291,6 +291,7 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
     private final boolean mIsNavBarKidsMode;
 
     private boolean mIsDestroyed = false;
+    private boolean mPluginMode = false;
 
     // The bounds of the taskbar items relative to TaskbarDragLayer
     private final Rect mTransientTaskbarBounds = new Rect();
@@ -1568,9 +1569,25 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
     }
 
     /**
+     * When enabled, a {@link com.android.systemui.plugins.TaskbarPlugin} owns the taskbar root
+     * window's size, flags, and provided insets, so Launcher's default taskbar controllers must
+     * not overwrite {@link #mWindowLayoutParams} during state transitions.
+     */
+    public void setPluginMode(boolean enabled) {
+        mPluginMode = enabled;
+    }
+
+    public boolean isPluginMode() {
+        return mPluginMode;
+    }
+
+    /**
      * Updates the TaskbarContainer size (pass {@link #getDefaultTaskbarWindowSize()} to reset).
      */
     public void setTaskbarWindowSize(int size) {
+        if (mPluginMode) {
+            return;
+        }
         // In landscape phone button nav mode, we should set the task bar width instead of height
         // because this is the only case in which the nav bar is not on the display bottom.
         boolean landscapePhoneButtonNav = isPhoneButtonNavMode() && mDeviceProfile.getDeviceProperties().isLandscape();
@@ -1687,7 +1704,7 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
      * @see WindowManager.LayoutParams#FLAG_ALT_FOCUSABLE_IM
      */
     public void setTaskbarWindowFocusable(boolean focusable, boolean imeFocusable) {
-        if (isPhoneMode()) {
+        if (mPluginMode || isPhoneMode()) {
             return;
         }
         if (focusable) {
@@ -1708,7 +1725,7 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
      * Applies forcibly show flag to taskbar window iff transient taskbar is unstashed.
      */
     public void applyForciblyShownFlagWhileTransientTaskbarUnstashed(boolean shouldForceShow) {
-        if (!isTransientTaskbar() || isPhoneMode()) {
+        if (mPluginMode || !isTransientTaskbar() || isPhoneMode()) {
             return;
         }
         if (shouldForceShow) {
@@ -1731,7 +1748,7 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
      * {@link #applyForciblyShownFlagWhileTransientTaskbarUnstashed(boolean)}
      */
     public void applyForciblyShownFlagForBubblesInPersistentTaskbar(boolean shouldForceShow) {
-        if (isTransientTaskbar()) {
+        if (mPluginMode || isTransientTaskbar()) {
             return;
         }
         if (shouldForceShow) {
@@ -2550,6 +2567,9 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
     }
 
     void notifyUpdateLayoutParams() {
+        if (mPluginMode) {
+            return;
+        }
         if (mDragLayer.isAttachedToWindow()) {
             // Copy the current windowLayoutParams to mLastUpdatedLayoutParams and compare the diff.
             // If there is no change, we will skip the call to updateViewLayout.
