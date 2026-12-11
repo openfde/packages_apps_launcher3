@@ -21,7 +21,6 @@ import static android.view.MotionEvent.ACTION_MOVE;
 import static android.view.MotionEvent.ACTION_UP;
 
 import static com.android.launcher3.MotionEventsUtils.isTrackpadMultiFingerSwipe;
-import static com.android.launcher3.Utilities.shouldEnableMouseInteractionChanges;
 import static com.android.launcher3.logging.StatsLogManager.LauncherEvent.LAUNCHER_SWIPE_DOWN_WORKSPACE_NOTISHADE_OPEN;
 
 import android.graphics.PointF;
@@ -106,11 +105,9 @@ public class StatusBarTouchController implements TouchController {
             float dy = ev.getY() - mDownEvent.y;
             float dx = ev.getX() - mDownEvent.x;
             if (dy > mTouchSlop && dy > Math.abs(dx)) {
-                // FDE: 禁用桌面下滑拉出通知栏
-//                if (!mEventDispatcher.hasConsumer()) {
-//                    mEventDispatcher.setConsumer(this::dispatchTouchEvent);
-//                }
-                return true;
+                //  桌面不需要通知栏下拉，这里直接放弃拦截，把手势还给子 View。
+                mCanIntercept = false;
+                return false;
             }
             if (Math.abs(dx) > mTouchSlop) {
                 mCanIntercept = false;
@@ -149,8 +146,8 @@ public class StatusBarTouchController implements TouchController {
                 AbstractFloatingView.TYPE_STATUS_BAR_SWIPE_DOWN_DISALLOW) != null) {
             return false;
         }
-        if (shouldEnableMouseInteractionChanges(mLauncher.asContext())
-                && ev.getSource() == InputDevice.SOURCE_MOUSE) {
+        // 桌面形态下鼠标不参与“下滑打开通知栏”手势。
+        if (ev.getSource() == InputDevice.SOURCE_MOUSE) {
             return false;
         }
         // For NORMAL state, only listen if the event originated above the navbar height
