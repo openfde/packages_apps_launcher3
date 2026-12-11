@@ -480,60 +480,87 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
         @Override
         public void onClick(View view) {
             dismissTaskMenuView();
-            Launcher launcher = Launcher.getLauncher(view.getContext());
-            List<View> selected = mSelectedViews;
-            final int count = mSelectedCount;
-            if (count < 2) {
-                // No real multi-selection anymore; behave like a regular single delete.
-                showDeleteConfirmation(launcher, mOriginalView,
-                        launcher.getString(R.string.desktop_delete_tips), () -> {
-                            deleteItem(launcher, mOriginalView, mItemInfo);
-                            dismissTaskMenuView();
-                            launcher.bindForceWorkspace();
-                        });
-                return;
-            }
-            String message = launcher.getString(R.string.desktop_delete_selected_tips, count);
-            showDeleteConfirmation(launcher, mOriginalView, message, () -> {
-                // Snapshot the exact items to delete up front, so that a workspace rebind during
-                // deletion can never change what ends up removed (nor let a stale view break the
-                // loop and silently skip the remaining files).
-                final List<ItemInfo> infos = new ArrayList<>();
-                final List<View> views = new ArrayList<>();
-                for (View selectedView : selected) {
-                    if (selectedView.getTag() instanceof ItemInfo selectedInfo) {
-                        infos.add(selectedInfo);
-                        views.add(selectedView);
-                    }
-                }
-                // Delete the files one at a time on a background thread, waiting for each one to
-                // actually move to the trash before starting the next, and only afterwards remove
-                // the workspace entries and rebuild. If every delete were dispatched as a
-                // fire-and-forget IPC and the workspace force-reloaded immediately, the still
-                // queued trash jobs could be dropped before they run.
-                new Thread(() -> {
-                    try {
-                        for (int i = 0; i < infos.size(); i++) {
-                            launcher.deleteDesktopFileSync(
-                                    buildFilePathForDelete(infos.get(i), views.get(i)));
-                        }
-                    } finally {
-                        launcher.runOnUiThread(() -> {
-                            for (int i = 0; i < infos.size(); i++) {
-                                try {
-                                    launcher.removeItem(views.get(i), infos.get(i), true);
-                                } catch (Exception e) {
-                                    Log.e(TAG, "failed to remove workspace item after delete", e);
-                                }
-                            }
-                            dismissTaskMenuView();
-                            launcher.getWorkspace().clearItemSelection();
-                            launcher.bindForceWorkspace();
-                        });
-                    }
-                }, "delete-selected").start();
-            });
+            deleteSelectedItems(Launcher.getLauncher(view.getContext()), mOriginalView,
+                    mSelectedViews);
         }
+    }
+
+    /**
+     * Deletes the given home screen views (each treated as a file) after showing a confirmation
+     * dialog. A single view shows the regular "delete this file" confirmation; multiple views show
+     * the "delete N selected items" confirmation and are deleted one at a time (blocking per file)
+     * so that every file really moves to the trash before the workspace is rebuilt. Used by both
+     * the right-click "delete selected" menu shortcut and the Delete / Alt+Backspace keyboard
+     * shortcuts so that the two flows stay identical.
+     *
+     * @param anchorView view used to anchor the confirmation dialog near the selection.
+     * @param views      the workspace views (icons/folders) to delete; every view must be tagged
+     *                   with an {@link ItemInfo}. Views without an {@link ItemInfo} are skipped.
+     */
+    public static void deleteSelectedItems(Launcher launcher, @NonNull View anchorView,
+            @NonNull List<View> views) {
+        final List<View> viewsToDelete = new ArrayList<>();
+        for (View view : views) {
+            if (view.getTag() instanceof ItemInfo) {
+                viewsToDelete.add(view);
+            }
+        }
+        if (viewsToDelete.isEmpty()) {
+            return;
+        }
+
+        // Single selection falls back to the plain "delete this file" confirmation.
+        if (viewsToDelete.size() == 1) {
+            View view = viewsToDelete.get(0);
+            ItemInfo info = (ItemInfo) view.getTag();
+            showDeleteConfirmation(launcher, anchorView,
+                    launcher.getString(R.string.desktop_delete_tips), () -> {
+                        deleteItem(launcher, view, info);
+                        launcher.bindForceWorkspace();
+                    });
+            return;
+        }
+
+        final int count = viewsToDelete.size();
+        String message = launcher.getString(R.string.desktop_delete_selected_tips, count);
+        showDeleteConfirmation(launcher, anchorView, message, () -> {
+            // Snapshot the exact items to delete up front, so that a workspace rebind during
+            // deletion can never change what ends up removed (nor let a stale view break the
+            // loop and silently skip the remaining files).
+            final List<ItemInfo> infos = new ArrayList<>();
+            final List<View> snapshots = new ArrayList<>();
+            for (View view : viewsToDelete) {
+                if (view.getTag() instanceof ItemInfo info) {
+                    infos.add(info);
+                    snapshots.add(view);
+                }
+            }
+            // Delete the files one at a time on a background thread, waiting for each one to
+            // actually move to the trash before starting the next, and only afterwards remove
+            // the workspace entries and rebuild. If every delete were dispatched as a
+            // fire-and-forget IPC and the workspace force-reloaded immediately, the still
+            // queued trash jobs could be dropped before they run.
+            new Thread(() -> {
+                try {
+                    for (int i = 0; i < infos.size(); i++) {
+                        launcher.deleteDesktopFileSync(
+                                buildFilePathForDelete(infos.get(i), snapshots.get(i)));
+                    }
+                } finally {
+                    launcher.runOnUiThread(() -> {
+                        for (int i = 0; i < infos.size(); i++) {
+                            try {
+                                launcher.removeItem(snapshots.get(i), infos.get(i), true);
+                            } catch (Exception e) {
+                                Log.e(TAG, "failed to remove workspace item after delete", e);
+                            }
+                        }
+                        launcher.getWorkspace().clearItemSelection();
+                        launcher.bindForceWorkspace();
+                    });
+                }
+            }, "delete-selected").start();
+        });
     }
 
     /**

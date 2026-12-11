@@ -3291,7 +3291,7 @@ public class Launcher extends StatefulActivity<LauncherState>
      *   - 重名时自动追加 _1/_2… 后缀，目录递归复制。
      * 全部完成后通知桌面刷新，保证粘贴结果立即可见。
      */
-    private void pasteFromClipboard(){
+    public void pasteFromClipboard(){
         try {
             ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             ClipData clip = null;

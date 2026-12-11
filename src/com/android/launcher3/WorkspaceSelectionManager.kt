@@ -83,6 +83,12 @@ sealed interface WorkspaceSelectionManager {
     /** Clears the current selection, deselecting every selected item. */
     fun clearSelection() {}
 
+    /**
+     * Selects every selectable item on the home screen, replacing the current selection.
+     * Used by the "select all" (Ctrl+A) keyboard shortcut.
+     */
+    fun selectAll() {}
+
     /** Returns the views that are currently selected on the home screen. */
     fun getSelectedViews(): Set<View> = emptySet()
 }
@@ -191,6 +197,11 @@ class WorkspaceSelectionManagerImpl @Inject constructor(val activityContext: Act
     }
 
     override fun getSelectedViews(): Set<View> = selectedViews.toSet()
+
+    /** Selects every selectable item on the home screen, replacing the current selection. */
+    override fun selectAll() {
+        performSelection(getSelectableViews(), SelectionAction.NEW_SELECTION)
+    }
 
     /** Selects only the given view, deselecting every other selectable view. */
     private fun selectSingle(view: View) {
