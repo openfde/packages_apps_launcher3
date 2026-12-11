@@ -95,13 +95,17 @@ class SystemDragItemInfo : WorkspaceItemInfo() {
     private data class Reference<T>(var value: T)
 
     /**
-     * Represents an app launch payload dropped from the SystemUI app list. Only the package name is
-     * carried across the process boundary; the launcher derives the icon, title and launch intent
-     * itself via PackageManager/LauncherApps.
+     * Represents an app launch payload dropped from the SystemUI app list. The package name (and
+     * optional display label) is carried across the process boundary; the launcher falls back to
+     * PackageManager/LauncherApps if the label is absent.
      *
      * @param packageName The package name of the app being added to the home screen.
+     * @param appName Optional display name of the app.
      */
-    data class AppLaunchPayload(val packageName: String?) : Payload() {
+    data class AppLaunchPayload(
+        val packageName: String?,
+        val appName: String? = null,
+    ) : Payload() {
         override fun isAcceptable(): Boolean = packageName?.isNotEmpty() == true
     }
 }

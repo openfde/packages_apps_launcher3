@@ -3992,6 +3992,51 @@ public class Launcher extends StatefulActivity<LauncherState>
         return mp ;
     }
 
+    /**
+     * Ensures {@link #getDesktopMap(String)} can immediately resolve the display label of a
+     * newly created Android desktop shortcut before the next async desktop scan finishes.
+     */
+    public static void ensureDesktopAppEntry(String packageName, String appName) {
+        if (TextUtils.isEmpty(packageName)) {
+            return;
+        }
+        String label = TextUtils.isEmpty(appName) ? packageName : appName;
+        if (FileUtils.isOpenAppFusion()) {
+            String fileName = packageName + "_fde.desktop";
+            List<Map<String, Object>> current = listDeskTopLinux;
+            boolean exists = current != null && current.stream()
+                    .anyMatch(item -> fileName.equals(item.get("FileName")));
+            if (!exists) {
+                List<Map<String, Object>> updated = current != null
+                        ? new ArrayList<>(current) : new ArrayList<>();
+                Map<String, Object> entry = new HashMap<>();
+                entry.put("Type", "Application");
+                entry.put("Path", "fde_launch " + packageName);
+                entry.put("IconPath", FileUtils.getLinuxHomeDir()
+                        + "/.local/share/icons/" + packageName + ".png");
+                entry.put("Name", label);
+                entry.put("ZhName", label);
+                entry.put("IsAndroidApp", "true");
+                entry.put("FileName", fileName);
+                updated.add(entry);
+                listDeskTopLinux = updated;
+            }
+        } else {
+            List<Map<String, Object>> current = listDeskTopAndroid;
+            boolean exists = current != null && current.stream()
+                    .anyMatch(item -> packageName.equals(String.valueOf(item.get("packageName"))));
+            if (!exists) {
+                List<Map<String, Object>> updated = current != null
+                        ? new ArrayList<>(current) : new ArrayList<>();
+                Map<String, Object> entry = new HashMap<>();
+                entry.put("Name", label);
+                entry.put("packageName", packageName);
+                updated.add(entry);
+                listDeskTopAndroid = updated;
+            }
+        }
+    }
+
 
 
     private synchronized void insertOrUpdateFavorites(ItemInfo info){

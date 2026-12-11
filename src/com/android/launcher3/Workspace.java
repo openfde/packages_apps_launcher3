@@ -64,8 +64,10 @@ import android.appwidget.AppWidgetHostView;
 import android.appwidget.AppWidgetProviderInfo;
 import android.content.ClipData;
 import android.content.ClipDescription;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.LauncherActivityInfo;
 import android.content.pm.LauncherApps;
 import android.content.pm.PackageManager;
@@ -78,6 +80,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Parcelable;
 import android.os.Process;
+import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.util.SparseArray;
@@ -135,7 +138,6 @@ import com.android.launcher3.logger.LauncherAtom;
 import com.android.launcher3.logging.InstanceId;
 import com.android.launcher3.logging.StatsLogManager;
 import com.android.launcher3.logging.StatsLogManager.LauncherEvent;
-import com.android.launcher3.model.data.AppInfo;
 import com.android.launcher3.model.data.AppPairInfo;
 import com.android.launcher3.model.data.FolderInfo;
 import com.android.launcher3.model.data.ItemInfo;
@@ -2212,6 +2214,10 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
                 if (!payload.isAcceptable()) {
                     return false;
                 }
+                if (payload instanceof SystemDragItemInfo.AppLaunchPayload appPayload
+                        && hasAndroidDesktopApp(appPayload.getPackageName())) {
+                    return false;
+                }
                 // App launch payloads are converted to a workspace item on drop; URIs are only
                 // accepted when the home screen files feature can move them to the home screen.
                 if (!(payload instanceof SystemDragItemInfo.AppLaunchPayload)
@@ -3306,32 +3312,87 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
     }
 
     /**
-     * Builds a {@link WorkspaceItemInfo} for the given package name by resolving the app's launch
-     * activity, icon and label via the package manager and launcher icon cache.
+     * Checks whether the workspace already has an FDE desktop icon for the given Android package.
      */
-    @Nullable
-    private WorkspaceItemInfo buildWorkspaceItemInfoFromPackage(@Nullable String packageName) {
-        if (packageName == null || packageName.isEmpty()) {
-            return null;
+    private boolean hasAndroidDesktopApp(@Nullable String packageName) {
+        if (TextUtils.isEmpty(packageName)) {
+            return false;
+        }
+        final String fileName = packageName + "_fde.desktop";
+        return mapOverItems((info, view) -> info != null
+                && info.itemType == LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP
+                && (fileName.equals(info.title != null ? info.title.toString() : null)
+                        || packageName.equals(info.appWidgetProvider))) != null;
+    }
+
+    /**
+     * Resolves the display label for an Android package, preferring an explicit label passed from
+     * the drag source and falling back to LauncherApps / PackageManager.
+     */
+    @NonNull
+    private String resolveAppLabel(@NonNull String packageName, @Nullable String appName) {
+        if (!TextUtils.isEmpty(appName)) {
+            return appName;
         }
         final Context context = getContext();
         final PackageManager pm = context.getPackageManager();
         final Intent launchIntent = pm.getLaunchIntentForPackage(packageName);
-        if (launchIntent == null) {
+        if (launchIntent != null) {
+            final LauncherApps launcherApps = context.getSystemService(LauncherApps.class);
+            final LauncherActivityInfo lai = launcherApps.resolveActivity(launchIntent,
+                    Process.myUserHandle());
+            if (lai != null && !TextUtils.isEmpty(lai.getLabel())) {
+                return lai.getLabel().toString();
+            }
+        }
+        try {
+            final ApplicationInfo appInfo = pm.getApplicationInfo(packageName, 0);
+            final CharSequence label = pm.getApplicationLabel(appInfo);
+            if (!TextUtils.isEmpty(label)) {
+                return label.toString();
+            }
+        } catch (PackageManager.NameNotFoundException ignored) {
+        }
+        return packageName;
+    }
+
+    /**
+     * Builds an FDE desktop {@link WorkspaceItemInfo} ({@link
+     * LauncherSettings.Favorites#ITEM_TYPE_ANDROID_APP}) matching the shortcut items created by
+     * {@link SessionCommitReceiver} / {@link Launcher#addLinuxApps} / {@link Launcher#addShortCut}.
+     */
+    @Nullable
+    private WorkspaceItemInfo buildWorkspaceItemInfoFromPackage(
+            @Nullable String packageName, @Nullable String appName) {
+        if (TextUtils.isEmpty(packageName)) {
             return null;
         }
-        final LauncherApps launcherApps = context.getSystemService(LauncherApps.class);
-        final LauncherActivityInfo lai = launcherApps.resolveActivity(launchIntent,
-                Process.myUserHandle());
-        if (lai == null) {
+        final Context context = getContext();
+        final PackageManager pm = context.getPackageManager();
+        if (pm.getLaunchIntentForPackage(packageName) == null) {
             return null;
         }
-        // NOTE: Do not use IconCache#getTitleAndIcon here; it asserts on a worker thread while the
-        // drop is handled on the main thread. The title is resolved directly and the icon is loaded
-        // asynchronously when the item is bound to the workspace.
-        final AppInfo appInfo = new AppInfo(context, lai, Process.myUserHandle());
-        appInfo.title = lai.getLabel();
-        return appInfo.makeWorkspaceItem(context);
+        final String resolvedAppName = resolveAppLabel(packageName, appName);
+        FileUtils.createAllAndroidIconToLinux(context, packageName);
+        Launcher.ensureDesktopAppEntry(packageName, resolvedAppName);
+
+        final String fileName = packageName + "_fde.desktop";
+        final WorkspaceItemInfo info = new WorkspaceItemInfo();
+        info.title = fileName;
+        info.container = CONTAINER_DESKTOP;
+        info.screenId = 0;
+        final Intent intent = new Intent();
+        intent.putExtra("App", fileName);
+        intent.putExtra("Path", FileUtils.isOpenAppFusion() ? ("fde_launch " + packageName) : "");
+        intent.putExtra("packageName", packageName);
+        intent.setPackage(context.getPackageName());
+        info.intent = intent;
+        info.mComponentName = new ComponentName(packageName, packageName + ".MainActivity");
+        info.appWidgetProvider = packageName;
+        info.itemType = LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP;
+        info.spanX = 1;
+        info.spanY = 1;
+        return info;
     }
 
     /**
@@ -3348,6 +3409,7 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
                 : CONTAINER_DESKTOP;
 
         Optional<SystemDragItemInfo.UriListPayload> systemDragUriListPayload = Optional.empty();
+        Optional<String[]> systemDragAppLaunchPayload = Optional.empty();
 
         if (d.dragInfo instanceof PendingAddShortcutInfo) {
             WorkspaceItemInfo si = ((PendingAddShortcutInfo) d.dragInfo)
@@ -3371,12 +3433,19 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
             d.dragInfo = info;
         } else if (d.dragInfo instanceof SystemDragItemInfo dragInfo
                 && dragInfo.getPayload() instanceof SystemDragItemInfo.AppLaunchPayload payload) {
-            final WorkspaceItemInfo info = buildWorkspaceItemInfoFromPackage(
-                    payload.getPackageName());
-            if (info != null) {
-                info.container = container;
-                d.dragInfo = info;
+            final String packageName = payload.getPackageName();
+            if (TextUtils.isEmpty(packageName)) {
+                return;
             }
+            final String resolvedAppName = resolveAppLabel(packageName, payload.getAppName());
+            final WorkspaceItemInfo info = buildWorkspaceItemInfoFromPackage(
+                    packageName, resolvedAppName);
+            if (info == null) {
+                return;
+            }
+            info.container = container;
+            d.dragInfo = info;
+            systemDragAppLaunchPayload = Optional.of(new String[]{packageName, resolvedAppName});
         }
 
         ItemInfo info = d.dragInfo;
@@ -3505,6 +3574,13 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
             // values of the info is properly updated.
             mLauncher.getModelWriter().addOrMoveItemInDatabase(info, container, screenId,
                     mTargetCell[0], mTargetCell[1]);
+
+            // Persist the matching .desktop file strictly after the DB insert commits on
+            // MODEL_EXECUTOR, so DocumentsUI's UPDATE_DESKTOP sync sees the dropped item at its
+            // dropped cell rather than creating a duplicate or removing it.
+            systemDragAppLaunchPayload.ifPresent(pair ->
+                    Executors.MODEL_EXECUTOR.execute(() ->
+                            FileUtils.createLinuxDesktopFile(mLauncher, pair[1], pair[0])));
 
             addInScreen(view, container, screenId, mTargetCell[0], mTargetCell[1],
                     info.spanX, info.spanY);
