@@ -51,6 +51,8 @@ class RestoreDbTaskWriteDao(private val dbController: ModelDbController) : IRest
         Favorites.addTableToDb(db, newProfileId, false)
         db.execSQL("INSERT INTO $tableName SELECT * FROM $tempTableName;")
         db.execSQL("DROP TABLE $tempTableName;")
+        // Dropping the table also drops its indexes, so recreate the unique title index
+        Favorites.createUniqueTitleIndex(db, tableName)
     }
 
     override fun removeScreenIdGaps(

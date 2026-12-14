@@ -230,6 +230,8 @@ class RestoreDbTask {
         Favorites.addTableToDb(db, newProfileId, false)
         db.execSQL("INSERT INTO favorites SELECT * FROM favorites_old;")
         dropTable(db, "favorites_old")
+        // Dropping the table also drops its indexes, so recreate the unique title index
+        Favorites.createUniqueTitleIndex(db, Favorites.TABLE_NAME)
     }
 
     /**

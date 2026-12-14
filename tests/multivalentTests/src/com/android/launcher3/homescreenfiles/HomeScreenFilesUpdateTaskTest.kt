@@ -132,6 +132,10 @@ class HomeScreenFilesUpdateTaskTest {
 
         // Mock data model writer.
         whenever(taskController.getModelWriter()).thenReturn(modelWriter)
+        // All the provided items are added to the database, so return them to be bound.
+        whenever(modelWriter.addItemsToDatabase(any())).thenAnswer {
+            it.getArgument<List<ItemInfo>>(0)
+        }
 
         // Mock task scheduling.
         whenever(taskController.scheduleCallbackTask(any())).thenAnswer {

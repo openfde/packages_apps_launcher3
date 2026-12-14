@@ -223,8 +223,10 @@ constructor(
             }
             .toList()
             .run {
-                taskController.getModelWriter().addItemsToDatabase(this)
-                taskController.scheduleCallbackTask { it.bindItemsAdded(this) }
+                // Items whose title already exists are not persisted, so only bind the
+                // items that were actually added
+                val addedItems = taskController.getModelWriter().addItemsToDatabase(this)
+                taskController.scheduleCallbackTask { it.bindItemsAdded(addedItems) }
             }
     }
 

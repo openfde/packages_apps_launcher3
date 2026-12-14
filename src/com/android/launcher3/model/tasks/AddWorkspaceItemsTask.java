@@ -77,6 +77,7 @@ public class AddWorkspaceItemsTask implements ModelUpdateTask {
         }
 
         final ArrayList<ItemInfo> addedItemsFinal = new ArrayList<>();
+        final List<ItemInfo> addedItems = new ArrayList<>();
         // FDE 使用单屏桌面（WorkspaceLayoutManager.addInScreen 强制 screenId = 0）。
         // 这里不能再排除 FIRST_SCREEN_ID，否则找空位时会忽略真实屏幕上的所有图标，
         // 把新图标放到并不存在的“第二屏”，最终叠在真实桌面的第一个格子上。
@@ -134,12 +135,12 @@ public class AddWorkspaceItemsTask implements ModelUpdateTask {
                 FileLog.d(LOG, "Adding item info to workspace: " + item);
             }
 
-            // Add the shortcut to the db
-            writer.addItemsToDatabase(addedItemsFinal);
+            // Add the shortcuts to the db, skipping items whose title already exists
+            addedItems.addAll(writer.addItemsToDatabase(addedItemsFinal));
         }
 
-        if (!addedItemsFinal.isEmpty()) {
-            taskController.scheduleCallbackTask(cb -> cb.bindItemsAdded(addedItemsFinal));
+        if (!addedItems.isEmpty()) {
+            taskController.scheduleCallbackTask(cb -> cb.bindItemsAdded(addedItems));
         }
     }
 

@@ -321,8 +321,16 @@ public class DbUtils {
 
                 ContentValues values = new ContentValues();
                 values.put("title",titleNew);
-                
-                int res = dbController.update( values,selection, selectionArgs);
+
+                int res;
+                try {
+                    res = dbController.update( values,selection, selectionArgs);
+                } catch (RuntimeException e) {
+                    // Titles are unique, so the update is rejected when the new title is
+                    // already used by another item.
+                    Log.e(TAG, "Failed to update title to an existing one: " + titleNew, e);
+                    return;
+                }
                 // int res = context.getContentResolver().update(LauncherSettings.Favorites.CONTENT_URI, values,selection, selectionArgs);
                 Log.i(TAG, "updateTitleFromDatabase is res: "+res);
             }
