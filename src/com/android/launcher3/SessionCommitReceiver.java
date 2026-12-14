@@ -64,14 +64,25 @@ public class SessionCommitReceiver extends BroadcastReceiver {
         if(ACTION_SHORT_CUT.equals(action)){
             String packageName = intent.getStringExtra("packageName");
             String appName = intent.getStringExtra("appName");
-
-            FileUtils.createAllAndroidIconToLinux(context,packageName);
-            FileUtils.createLinuxDesktopFile(context,appName,packageName);
-            if(FileUtils.isOpenAppFusion()){
-                
-            }else{
-                EventBus.getDefault().post(new MessageEvent(FileUtils.INSERT_APP, packageName+"###"+appName));
+            if (TextUtils.isEmpty(packageName)) {
+                return;
             }
+            final PendingResult pendingResult = goAsync();
+            final Context appContext = context.getApplicationContext();
+            Executors.MODEL_EXECUTOR.execute(() -> {
+                try {
+                    FileUtils.createAllAndroidIconToLinux(appContext, packageName);
+                    FileUtils.createLinuxDesktopFile(appContext, appName, packageName);
+                    if (FileUtils.isOpenAppFusion()) {
+                        EventBus.getDefault().post(new MessageEvent(FileUtils.RELOAD_APP, packageName));
+                    } else {
+                        EventBus.getDefault().post(
+                                new MessageEvent(FileUtils.INSERT_APP, packageName + "###" + appName));
+                    }
+                } finally {
+                    pendingResult.finish();
+                }
+            });
         }else{
             //Executors.MODEL_EXECUTOR.execute(() -> processIntent(context, intent));
         }

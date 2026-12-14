@@ -4,8 +4,10 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import android.util.Log;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.Files;
 
@@ -472,12 +474,14 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
                         drawableToWatermarkPng(context, icon, path);
                     }
 
-                    String filePath =  PATH_ID_DESKTOP + md5+"_fde.png";
+                    String filePath = rootPath + md5 + "_fde.png";
                     File fa = new File(filePath);
                     if(!fa.exists()){
                         ApplicationInfo applicationInfo = packageManager.getApplicationInfo(md5, 0);
                         Drawable ic  = applicationInfo.loadIcon(packageManager);
                         drawableToPng(context,md5,ic);
+                    } else if ("".equals(SPUtils.getUserInfo(context, md5))) {
+                        SPUtils.putUserInfo(context, md5, filePath);
                     }
                 } catch (Exception e) {
                     e.printStackTrace();
@@ -497,12 +501,14 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
                     drawableToWatermarkPng(context, icon, path);
                 }
 
-                String filePath =  PATH_ID_DESKTOP + md5+"_fde.png";
+                String filePath = rootPath + md5 + "_fde.png";
                 File fa = new File(filePath);
                 if(!fa.exists()){
                     ApplicationInfo applicationInfo = packageManager.getApplicationInfo(md5, 0);
                     Drawable ic  = applicationInfo.loadIcon(packageManager);
                     drawableToPng(context,md5,ic);
+                } else if ("".equals(SPUtils.getUserInfo(context, md5))) {
+                    SPUtils.putUserInfo(context, md5, filePath);
                 }
             } catch (Exception e) {
                 e.printStackTrace();
@@ -727,7 +733,6 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
             String path = SPUtils.getUserInfo(context,packageName);
             if("".equals(path)){
                 SPUtils.putUserInfo(context,packageName, getIconPath()+packageName+"_fde.png");
-                EventBus.getDefault().post(new MessageEvent(RELOAD_APP, packageName));
             }   
             if(file.exists()){
                 Log.i(TAG,"pathDesktop is exists :  "+pathDesktop + ",picPath "+picPath);
@@ -755,9 +760,29 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
                 "Icon="+linuxPic
             );
 
-            // 写入.desktop文件
-            Files.write(desktopFilePath, lines, StandardOpenOption.CREATE);
-            file.setExecutable(true);
+            // Write to a staging file outside the Desktop directory, mark it executable, and
+            // atomically rename it into place so DocumentsUI never observes a 0-byte .desktop
+            // file and triggers a premature sync that deletes a newly dropped workspace item.
+            String stagingDirPath = getHideHomePath();
+            createDesktopDir(stagingDirPath);
+            createDesktopDir(documentId);
+            File tmpFile = new File(stagingDirPath, "." + packageName + "_fde.desktop.tmp");
+            try {
+                Files.write(tmpFile.toPath(), lines, StandardOpenOption.CREATE,
+                        StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+                tmpFile.setExecutable(true);
+                try {
+                    Files.move(tmpFile.toPath(), desktopFilePath,
+                            StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(tmpFile.toPath(), desktopFilePath,
+                            StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                if (tmpFile.exists()) {
+                    tmpFile.delete();
+                }
+            }
 
         }catch(Exception e){
             e.printStackTrace();

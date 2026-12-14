@@ -3570,6 +3570,12 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
             } else {
                 cellLayout.findCellForSpan(mTargetCell, 1, 1);
             }
+            // Mark the .desktop file as pending BEFORE inserting into DB so an in-flight
+            // Launcher#addLinuxApps() cannot mistake the newly dropped DB row for an orphan and
+            // delete it before the .desktop file lands on disk.
+            systemDragAppLaunchPayload.ifPresent(pair ->
+                    Launcher.markPendingDesktopAppCreate(pair[0] + "_fde.desktop"));
+
             // Add the item to DB before adding to screen ensures that the container and other
             // values of the info is properly updated.
             mLauncher.getModelWriter().addOrMoveItemInDatabase(info, container, screenId,
@@ -3579,8 +3585,13 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
             // MODEL_EXECUTOR, so DocumentsUI's UPDATE_DESKTOP sync sees the dropped item at its
             // dropped cell rather than creating a duplicate or removing it.
             systemDragAppLaunchPayload.ifPresent(pair ->
-                    Executors.MODEL_EXECUTOR.execute(() ->
-                            FileUtils.createLinuxDesktopFile(mLauncher, pair[1], pair[0])));
+                    Executors.MODEL_EXECUTOR.execute(() -> {
+                        try {
+                            FileUtils.createLinuxDesktopFile(mLauncher, pair[1], pair[0]);
+                        } finally {
+                            Launcher.unmarkPendingDesktopAppCreate(pair[0] + "_fde.desktop");
+                        }
+                    }));
 
             addInScreen(view, container, screenId, mTargetCell[0], mTargetCell[1],
                     info.spanX, info.spanY);

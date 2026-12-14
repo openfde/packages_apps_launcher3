@@ -310,8 +310,10 @@ import android.content.ContentValues;
 import android.os.Looper;
 import android.net.Uri;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import androidx.core.content.ContextCompat;
 import androidx.core.app.ActivityCompat;
 import android.content.pm.PackageManager;
@@ -440,6 +442,45 @@ public class Launcher extends StatefulActivity<LauncherState>
     public static List<Map<String,Object>> listDeskTopLinux ;
     public static List<Map<String,Object>> listDeskTopAndroid;
     int countLinuxApp = 0;
+
+    private static final ConcurrentHashMap<String, Integer> sPendingDesktopAppCreates =
+            new ConcurrentHashMap<>();
+    private final ExecutorService mDesktopSyncExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mDesktopSyncHandler = new Handler(Looper.getMainLooper());
+    private final Runnable mRefreshLinuxAppsRunnable = () -> refreshLinuxApps(Launcher.this);
+
+    public static void markPendingDesktopAppCreate(String fileName) {
+        if (TextUtils.isEmpty(fileName)) {
+            return;
+        }
+        sPendingDesktopAppCreates.merge(fileName, 1, Integer::sum);
+    }
+
+    public static void unmarkPendingDesktopAppCreate(String fileName) {
+        if (TextUtils.isEmpty(fileName)) {
+            return;
+        }
+        sPendingDesktopAppCreates.compute(fileName, (k, v) -> (v == null || v <= 1) ? null : v - 1);
+    }
+
+    public static boolean isPendingDesktopAppCreate(String fileName) {
+        return !TextUtils.isEmpty(fileName) && sPendingDesktopAppCreates.containsKey(fileName);
+    }
+
+    private void flushModelExecutor() {
+        try {
+            com.android.launcher3.util.Executors.MODEL_EXECUTOR
+                    .submit(() -> null)
+                    .get(2, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            Log.w(TAG, "flushModelExecutor interrupted or timed out", e);
+        }
+    }
+
+    public void scheduleRefreshLinuxApps(long delayMs) {
+        mDesktopSyncHandler.removeCallbacks(mRefreshLinuxAppsRunnable);
+        mDesktopSyncHandler.postDelayed(mRefreshLinuxAppsRunnable, delayMs);
+    }
 
     // We only want to get the SharedPreferences once since it does an FS stat each time we get
     // it from the context.
@@ -1717,6 +1758,8 @@ public class Launcher extends StatefulActivity<LauncherState>
         LauncherAppState.getIDP(this).removeOnChangeListener(this);
         mOverlayManager.onActivityDestroyed();
         PillColorProvider.getInstance(mWorkspace.getContext()).unregisterObserver();
+        mDesktopSyncHandler.removeCallbacks(mRefreshLinuxAppsRunnable);
+        mDesktopSyncExecutor.shutdownNow();
     }
 
     public LauncherAccessibilityDelegate getAccessibilityDelegate() {
@@ -3201,36 +3244,47 @@ public class Launcher extends StatefulActivity<LauncherState>
                                     if(params == null || "".equals(params) ){
                                        //not refresh
                                     }else if(params.endsWith(".desktop")){
+                                        String deletedFileName = null;
                                         try{
                                             String[] arrFileName = params.split("###");
-                                            if("delete".equals(arrFileName[0])){
-                                                String fileName = Paths.get(arrFileName[1]).getFileName().toString();
-                                                Log.d(TAG, "delete c: arrFileName[1]: "+arrFileName[1] + ",fileName "+fileName);
-                                                if(fileName.endsWith("_fde.desktop")){
-                                                    // delete by fileName
-                                                    if(FileUtils.isOpenAppFusion()){
-                                                        DbUtils.deleteByFileNameFromDatabase(getModel().getModelDbController(),fileName);
-                                                    }else{
-                                                        try{
-                                                            String packageName = fileName.replaceAll("_fde.desktop", "");
-                                                            boolean isAppInstalled  = FileUtils.isAppInstalled(Launcher.this,packageName);
-                                                            if(!isAppInstalled){
-                                                                DbUtils.deleteByFileNameFromDatabase(getModel().getModelDbController(),fileName);
-                                                            }
-                                                        }catch(Exception e){
-                                                            e.printStackTrace();
-                                                        }
-                                                    }
-
-                                                }else{
-                                                    //delete by title
-                                                    DbUtils.deleteTitleFromDatabase(getModel().getModelDbController(),fileName); 
-                                                }
+                                            if("delete".equals(arrFileName[0]) && arrFileName.length > 1){
+                                                deletedFileName = Paths.get(arrFileName[1]).getFileName().toString();
+                                                Log.d(TAG, "delete c: arrFileName[1]: "+arrFileName[1] + ",fileName "+deletedFileName);
                                             }
                                         }catch(Exception e){
                                             e.printStackTrace();
                                         }
-                                        refreshLinuxApps(Launcher.this);
+                                        if (deletedFileName != null && !mDesktopSyncExecutor.isShutdown()) {
+                                            final String fileNameToDelete = deletedFileName;
+                                            mDesktopSyncExecutor.execute(() -> {
+                                                if (fileNameToDelete.endsWith("_fde.desktop")) {
+                                                    if (FileUtils.isOpenAppFusion()) {
+                                                        if (!isPendingDesktopAppCreate(fileNameToDelete)
+                                                                && !new File(FileUtils.getAllDesktopPath(), fileNameToDelete).exists()) {
+                                                            DbUtils.deleteByFileNameFromDatabaseSync(
+                                                                    getModel().getModelDbController(), fileNameToDelete);
+                                                        }
+                                                    } else {
+                                                        try {
+                                                            String packageName = fileNameToDelete.replaceAll("_fde.desktop", "");
+                                                            boolean isAppInstalled = FileUtils.isAppInstalled(Launcher.this, packageName);
+                                                            if (!isAppInstalled) {
+                                                                DbUtils.deleteByFileNameFromDatabaseSync(
+                                                                        getModel().getModelDbController(), fileNameToDelete);
+                                                            }
+                                                        } catch (Exception e) {
+                                                            e.printStackTrace();
+                                                        }
+                                                    }
+                                                } else {
+                                                    if (!new File(FileUtils.getAllDesktopPath(), fileNameToDelete).exists()) {
+                                                        DbUtils.deleteTitleFromDatabaseSync(
+                                                                getModel().getModelDbController(), fileNameToDelete);
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        scheduleRefreshLinuxApps(120);
                                     }else{
                                         refreshDesktopFiles(Launcher.this);
                                     }
@@ -3647,10 +3701,12 @@ public class Launcher extends StatefulActivity<LauncherState>
 
 
    public void refreshDesktopFiles(Context context){
-        ExecutorService executorService = Executors.newFixedThreadPool(1);
+        if (mDesktopSyncExecutor.isShutdown()) {
+            return;
+        }
         CompletableFuture<Integer> future = CompletableFuture.supplyAsync(() -> {
             return addDesktopFiles(0,null);
-        }, executorService);
+        }, mDesktopSyncExecutor);
 
         future.thenAccept(result -> {
             Log.d(TAG, "refreshDesktopFiles-result  "+result );
@@ -3658,18 +3714,16 @@ public class Launcher extends StatefulActivity<LauncherState>
                 // bindForceWorkspace();
             }
         });
-
-        executorService.shutdown();
     }
 
     public synchronized int addDesktopFiles(int pos,List<Point> listIdle){
         try{
+            if (pos == 0) {
+                flushModelExecutor();
+            }
             String documentId =  FileUtils.getAllDesktopPath();
             List<Map<String,Object>>  listTexts = DbUtils.queryDesktopTextFilesFromDatabase(getModel().getModelDbController());
-            if(listIdle == null){
-                listIdle = FileUtils.getAllIdlePoints(Launcher.this,getModel().getModelDbController());
-            }
-            // List<Map<String,Object>>  listDesktopFileOrDir = DbUtils.queryDesktopFileInDatabase(Launcher.this,f.getName());
+            boolean deletedAnyText = false;
             if(listTexts !=null){
                 // Log.d(TAG, "refreshDesktopFiles  size  "+listTexts.size() + ",listTexts: "+listTexts + ",pos : "+pos);
                 for(Map<String,Object> mp : listTexts){
@@ -3678,9 +3732,19 @@ public class Launcher extends StatefulActivity<LauncherState>
                     if(!f.exists()){
                         // Log.d(TAG, "refreshDesktopFiles file not exists fName  "+fName );
                         // mBgDataModel.removeItem(mContext, item);
-                         DbUtils.deleteTitleFromDatabase(getModel().getModelDbController(),fName);   
+                         DbUtils.deleteTitleFromDatabaseSync(getModel().getModelDbController(),fName);
+                         deletedAnyText = true;
                     }
                 }
+            }
+            if (deletedAnyText) {
+                listTexts = DbUtils.queryDesktopTextFilesFromDatabase(getModel().getModelDbController());
+                if (pos == 0) {
+                    listIdle = null;
+                }
+            }
+            if(listIdle == null){
+                listIdle = FileUtils.getAllIdlePoints(Launcher.this,getModel().getModelDbController());
             }
 
             if(pos == 0){
@@ -3746,6 +3810,10 @@ public class Launcher extends StatefulActivity<LauncherState>
                     } 
                     
                     if(!found){
+                        if (listIdle == null || index >= listIdle.size()) {
+                            Log.w(TAG, "addDesktopFiles: no idle cell left for " + f.getName());
+                            continue;
+                        }
                         // Log.d(TAG, "refreshDesktopFiles: listIcons is null "+files.length  +" ,fname: "+f.getName());
                         WorkspaceItemInfo info = new WorkspaceItemInfo();
                       //  Point point = FileUtils.findNextFreePoint(this);
@@ -3815,7 +3883,9 @@ public class Launcher extends StatefulActivity<LauncherState>
     }
 
     public void refreshLinuxApps(Context context){
-        ExecutorService executorService = Executors.newFixedThreadPool(1);
+        if (mDesktopSyncExecutor.isShutdown()) {
+            return;
+        }
         CompletableFuture<Integer> future = CompletableFuture.supplyAsync(() -> {
             if(FileUtils.isOpenAppFusion()){
                  try{
@@ -3842,7 +3912,7 @@ public class Launcher extends StatefulActivity<LauncherState>
                  addDesktopFiles(0,null);
             }
             return 0 ;
-        }, executorService);
+        }, mDesktopSyncExecutor);
 
         future.thenAccept(result -> {
             Log.d(TAG, "refreshLinuxApps result  "+result );
@@ -3850,29 +3920,51 @@ public class Launcher extends StatefulActivity<LauncherState>
                 // bindForceWorkspace();
             }
         });
-
-        executorService.shutdown();
     }
 
     public synchronized int addLinuxApps(){
         try{
-            mNewShortcutItems = new ArrayList<>();
-            List<Point> listIdle = FileUtils.getAllIdlePoints(Launcher.this,getModel().getModelDbController());
+            // Ensure pending ModelWriter DB writes (e.g. a freshly dropped icon or a previous
+            // batchInsert / removeItem) commit before we query SQLite and compute idle cells.
+            flushModelExecutor();
 
-            listDeskTopLinux = NetUtils.getLinuxDesktopApp();
+            mNewShortcutItems = new ArrayList<>();
+            List<Map<String,Object>> fetchedDesktopLinux = NetUtils.getLinuxDesktopApp();
+            if (fetchedDesktopLinux == null) {
+                Log.w(TAG, "addLinuxApps: failed to fetch desktop apps; skipping app sync");
+                addDesktopFiles(0, null);
+                return 0;
+            }
+            listDeskTopLinux = fetchedDesktopLinux;
+
             //所有桌面Linux应用,android应用
-            List<Map<String,Object>>  listApps = DbUtils.queryLinuxAndAndroidAppInDatabase(getModel().getModelDbController());
+            String desktopDir = FileUtils.getAllDesktopPath();
+            List<Map<String,Object>> listApps = DbUtils.queryLinuxAndAndroidAppInDatabase(getModel().getModelDbController());
+            boolean deletedAny = false;
             if(listApps !=null){
                 //if db exists but linux not  exists . delete db data.
                 for(Map<String,Object> mp : listApps){
                     String fName = mp.get("title").toString();
-                    boolean isExists = false;
-                    isExists = listDeskTopLinux.stream().anyMatch(item -> fName.equals(item.get("FileName").toString()));
+                    boolean isExists = listDeskTopLinux.stream().anyMatch(item -> fName.equals(item.get("FileName").toString()));
                     if(!isExists){
-                        DbUtils.deleteTitleFromDatabase(getModel().getModelDbController(),fName); 
+                        // Do not delete an item whose .desktop file is currently being created by
+                        // drag-and-drop or already exists on disk (e.g. raced with fde_ctrl scan).
+                        if (isPendingDesktopAppCreate(fName) || new File(desktopDir, fName).exists()) {
+                            Log.d(TAG, "addLinuxApps: preserving pending/existing desktop app " + fName);
+                            continue;
+                        }
+                        DbUtils.deleteTitleFromDatabaseSync(getModel().getModelDbController(), fName);
+                        deletedAny = true;
                     }
                 }
             }
+            if (deletedAny) {
+                listApps = DbUtils.queryLinuxAndAndroidAppInDatabase(getModel().getModelDbController());
+            }
+
+            // Compute idle cells strictly AFTER all synchronous stale-row deletions finish so
+            // freed cells are immediately reusable and never skipped due to an async delete race.
+            List<Point> listIdle = FileUtils.getAllIdlePoints(Launcher.this, getModel().getModelDbController());
 
             // int index = 1;//DbUtils.queryMaxIdFromDatabase(Launcher.this);
             countLinuxApp = 0 ;
@@ -3919,6 +4011,10 @@ public class Launcher extends StatefulActivity<LauncherState>
                     }
 
                     if(!found){
+                        if (listIdle == null || countLinuxApp >= listIdle.size()) {
+                            Log.w(TAG, "addLinuxApps: no idle cell left for " + fileName);
+                            continue;
+                        }
                         WorkspaceItemInfo info = new WorkspaceItemInfo();
                         //Point point = FileUtils.findNextFreePoint(this);
 
@@ -4161,12 +4257,7 @@ public class Launcher extends StatefulActivity<LauncherState>
         // }else if("requestFocus".equals(method)){
         //     mOverviewPanel.requestFocus();
         }else if(FileUtils.RELOAD_APP.equals(method)){
-            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                   refreshLinuxApps(Launcher.this);
-                }
-            }, ON_ACTIVITY_RESULT_ANIMATION_DELAY * 6);
+            scheduleRefreshLinuxApps(150);
         }else if(FileUtils.REFRESH_APP.equals(method)){
             refresh();
         }else if(FileUtils.INSERT_APP.equals(method)){
