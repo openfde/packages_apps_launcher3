@@ -323,6 +323,18 @@ constructor(
      */
     @Synchronized
     fun getTitleAndIcon(info: ItemInfoWithIcon, lookupFlag: CacheLookupFlag) {
+        // FDE desktop items store their .desktop/file name in `title` and load their own icons in
+        // BubbleTextView; never let IconCache overwrite `info.title` (e.g. from "pkg_fde.desktop"
+        // to the display label or ""), or ModelWriter will persist the wrong title and desktop sync
+        // will delete and re-insert the icon at cell(0, 0).
+        if (
+            info.itemType == Favorites.ITEM_TYPE_ANDROID_APP ||
+                info.itemType == Favorites.ITEM_TYPE_LINUX_APP ||
+                info.itemType == Favorites.ITEM_TYPE_DOCUMENT ||
+                info.itemType == Favorites.ITEM_TYPE_DIRECTORY
+        ) {
+            return
+        }
         if (info.isFileSystemItem()) {
             val hsf = info.homeScreenFile
             if (hsf == null) {

@@ -396,9 +396,8 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
             }
             showDeleteConfirmation(launcher, mOriginalView,
                     launcher.getString(R.string.desktop_delete_tips), () -> {
-                        deleteItem(launcher, mOriginalView, mItemInfo);
-                        dismissTaskMenuView();
-                        launcher.bindForceWorkspace();
+                        deleteSingleItemAndRebuild(launcher, mOriginalView, mItemInfo,
+                                this::dismissTaskMenuView);
                     });
         }
     }
@@ -487,9 +486,8 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
                 // No real multi-selection anymore; behave like a regular single delete.
                 showDeleteConfirmation(launcher, mOriginalView,
                         launcher.getString(R.string.desktop_delete_tips), () -> {
-                            deleteItem(launcher, mOriginalView, mItemInfo);
-                            dismissTaskMenuView();
-                            launcher.bindForceWorkspace();
+                            deleteSingleItemAndRebuild(launcher, mOriginalView, mItemInfo,
+                                    this::dismissTaskMenuView);
                         });
                 return;
             }
@@ -585,14 +583,31 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
     }
 
     /**
-     * Deletes a single home screen item. For directories, documents and FDE desktop files this
-     * also removes the underlying file/folder through the document app.
+     * Deletes a single home screen item by waiting for DocumentsUI to move the underlying file to
+     * the trash before removing the DB/workspace entry and rebuilding. This matches the batch
+     * delete flow and prevents a quick re-drag or sync refresh from racing with an in-flight
+     * fire-and-forget file deletion.
      */
-    private static void deleteItem(Launcher launcher, View view, ItemInfo itemInfo) {
-        launcher.gotoDocApp(FileUtils.DELETE_FILE, buildFilePathForDelete(itemInfo, view));
-        if (view != null) {
-            launcher.removeItem(view, itemInfo, true);
-        }
+    private static void deleteSingleItemAndRebuild(Launcher launcher, View view, ItemInfo itemInfo,
+            Runnable onDismissMenu) {
+        final String filePath = buildFilePathForDelete(itemInfo, view);
+        new Thread(() -> {
+            try {
+                launcher.deleteDesktopFileSync(filePath);
+            } finally {
+                launcher.runOnUiThread(() -> {
+                    if (view != null) {
+                        try {
+                            launcher.removeItem(view, itemInfo, true);
+                        } catch (Exception e) {
+                            Log.e(TAG, "failed to remove workspace item after delete", e);
+                        }
+                    }
+                    onDismissMenu.run();
+                    launcher.bindForceWorkspace();
+                });
+            }
+        }, "delete-single").start();
     }
 
     /**

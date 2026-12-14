@@ -1839,6 +1839,10 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
     public void verifyHighRes() {
         CacheLookupFlag expectedFlag = DEFAULT_LOOKUP_FLAG.withThemeIcon(shouldUseTheme());
         if (getTag() instanceof ItemInfoWithIcon info && !mHighResUpdateInProgress
+                && info.itemType != LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP
+                && info.itemType != LauncherSettings.Favorites.ITEM_TYPE_LINUX_APP
+                && info.itemType != LauncherSettings.Favorites.ITEM_TYPE_DOCUMENT
+                && info.itemType != LauncherSettings.Favorites.ITEM_TYPE_DIRECTORY
                 && info.getMatchingLookupFlag().isVisuallyLessThan(expectedFlag)) {
             if (mIconLoadRequest != null) {
                 mIconLoadRequest.cancel();
