@@ -478,7 +478,7 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
 
         @Override
         public void onClick(View view) {
-             dismissTaskMenuView();
+            dismissTaskMenuView();
             Launcher launcher = Launcher.getLauncher(view.getContext());
             List<View> selected = mSelectedViews;
             final int count = mSelectedCount;
