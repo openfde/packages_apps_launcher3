@@ -722,6 +722,8 @@
     <string name="desktop_new_directory">"New directory"</string>
     <string name="desktop_new_paste">"paste"</string>
     <string name="desktop_tips">"Tips"</string>
+    <string name="no_application_found_title">"No apps can perform this action"</string>
+    <string name="no_application_found_message">"Nothing has been done. To open this .desktop file, install an app that can handle it, then try again."</string>
     <string name="app_not_install">"App not installed. Remove this icon? "</string>
     <string name="desktop_delete_tips">"is delete?"</string>
     <string name="desktop_delete">"delete"</string>

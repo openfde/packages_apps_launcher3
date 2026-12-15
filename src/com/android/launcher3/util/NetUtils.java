@@ -22,9 +22,7 @@ public class NetUtils {
     private static final String ADDRESS = "http://127.0.0.1:18080";
 
     public static List<Map<String,Object>> getLinuxDesktopApp() {
-        List<Map<String,Object>> list = null;
         try {
-            list = new ArrayList<>();
             URL url = new URL(
                     ADDRESS+"/api/v1/desktopapps?page=" + 1 + "&page_size=" + 100+"&refresh=true&withAndroid=true");
                     
@@ -35,28 +33,31 @@ public class NetUtils {
             connection.setDoOutput(false);
             connection.setDoInput(true);
             connection.setRequestMethod("GET");
-            connection.setUseCaches(true);
+            connection.setUseCaches(false);
             connection.setInstanceFollowRedirects(true);
             connection.setConnectTimeout(3000);
+            connection.setReadTimeout(3000);
             connection.connect();
             int code = connection.getResponseCode();
-            String res = "";
-            if (code == 200) { // 
-                // 
-                BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(connection.getInputStream()));
-                String line = null;
-
+            if (code != 200) {
+                Log.w(TAG, "getLinuxDesktopApp non-200 response: " + code);
+                connection.disconnect();
+                return null;
+            }
+            StringBuilder resBuilder = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(connection.getInputStream()))) {
+                String line;
                 while ((line = reader.readLine()) != null) {
-                    res += line + "\n";
+                    resBuilder.append(line).append("\n");
                 }
-                reader.close();
             }
             connection.disconnect();
+            String res = resBuilder.toString();
 
             Log.i(TAG,"getLinuxDesktopApp res "+res);
 
-      
+            List<Map<String,Object>> list = new ArrayList<>();
             JSONObject jsonResponse = new JSONObject(res);
             JSONObject data = jsonResponse.getJSONObject("data");
             // 解析data中的data数组
@@ -83,10 +84,11 @@ public class NetUtils {
                 }
                 list.add(map);
             }
+            return list;
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e(TAG, "getLinuxDesktopApp failed", e);
+            return null;
         }
-        return list;
     }
 
 

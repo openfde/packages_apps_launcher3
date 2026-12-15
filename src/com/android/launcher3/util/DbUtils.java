@@ -380,13 +380,18 @@ public class DbUtils {
         new Thread(new Runnable() {
                 @Override
                 public void run() {
-                    String selection = "title = ?";
-                    String[] selectionArgs = {title};
-                    int res = dbController.delete(selection, selectionArgs);
-                    Log.i(TAG, "deleteTitleFromDatabase is res: "+res);
+                    deleteTitleFromDatabaseSync(dbController, title);
                 }
             }).start();
        
+    }
+
+    public static int deleteTitleFromDatabaseSync(ModelDbController dbController, String title) {
+        String selection = "title = ?";
+        String[] selectionArgs = {title};
+        int res = dbController.delete(selection, selectionArgs);
+        Log.i(TAG, "deleteTitleFromDatabaseSync title: " + title + ", res: " + res);
+        return res;
     }
 
     public static void deletePackageNameFromDatabase(ModelDbController dbController,String appWidgetProvider){
@@ -408,12 +413,25 @@ public class DbUtils {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                String selection = "appWidgetProvider = ?";
-                String[] selectionArgs = {fileName};
-                int res = dbController.delete(selection, selectionArgs);
-                Log.i(TAG, "deleteByFileNameFromDatabase is res: "+res);
+                deleteByFileNameFromDatabaseSync(dbController, fileName);
             }
         }).start();
+    }
+
+    public static int deleteByFileNameFromDatabaseSync(ModelDbController dbController, String fileName) {
+        // Desktop Android shortcuts store title="<pkg>_fde.desktop" and appWidgetProvider="<pkg>".
+        String packageName = fileName.endsWith("_fde.desktop")
+                ? fileName.substring(0, fileName.length() - "_fde.desktop".length())
+                : fileName;
+        String selection = "title = ? OR (itemType = ? AND appWidgetProvider = ?)";
+        String[] selectionArgs = {
+                fileName,
+                String.valueOf(LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP),
+                packageName
+        };
+        int res = dbController.delete(selection, selectionArgs);
+        Log.i(TAG, "deleteByFileNameFromDatabaseSync fileName: " + fileName + ", res: " + res);
+        return res;
     }
 
     public static void deleteAllLinuxAppFromDatabase(ModelDbController dbController){

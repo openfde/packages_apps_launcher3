@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <!--
 /*
 **
@@ -304,6 +304,7 @@
             android:exported="true" >
             <intent-filter>
                 <action android:name="android.content.pm.action.SESSION_COMMITTED" />
+                <action android:name="com.android.launcher3.action.ADD_SHORT_CUT" />
             </intent-filter>
         </receiver> <!-- Intent received used to initialize a restored widget -->
         <receiver

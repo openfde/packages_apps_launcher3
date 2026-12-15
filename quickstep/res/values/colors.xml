@@ -156,4 +156,7 @@
     <color name="widget_picker_search_text_color_light" android:featureFlag="com.android.launcher3.enable_widget_picker_blur">@color/system_on_surface_light</color>
     <color name="widget_picker_search_cursor_color_light" android:featureFlag="com.android.launcher3.enable_widget_picker_blur">@color/system_on_surface_light</color>
     <color name="widget_picker_focus_outline_color_light" android:featureFlag="com.android.launcher3.enable_widget_picker_blur">@color/system_secondary_light</color>
+
+    <!-- Base colour of the desk overview backdrop when the wallpaper cannot be captured. -->
+    <color name="desk_backdrop_fallback_color">#FF3C4761</color>
 </resources>

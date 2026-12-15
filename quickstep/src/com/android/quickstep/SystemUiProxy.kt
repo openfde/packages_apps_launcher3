@@ -141,6 +141,10 @@ constructor(
     private var unfoldAnimation: IUnfoldAnimation? = null
     private var dragAndDrop: IDragAndDrop? = null
 
+    /** Private shell overview binder (`FDE_RECENTS`) used by CustomRecentsProxy. */
+    var recentsOverviewBinder: IBinder? = null
+        private set
+
     private val systemUiProxyDeathRecipient =
         IBinder.DeathRecipient { uiExecutor.execute { clearProxy() } }
 
@@ -331,6 +335,7 @@ constructor(
             if (Flags.enableUnfoldStateAnimation()) null
             else IUnfoldAnimation.Stub.asInterface(params.getBinder(IUnfoldAnimation.DESCRIPTOR))
         dragAndDrop = IDragAndDrop.Stub.asInterface(params.getBinder(IDragAndDrop.DESCRIPTOR))
+        recentsOverviewBinder = params.getBinder("FDE_RECENTS")
         linkToDeath()
         setHasBubbleBar(hasBubbleBar)
 
