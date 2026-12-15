@@ -640,10 +640,14 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
         // }
         // return shortcuts.stream();
 
-        if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DIRECTORY || itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DOCUMENT){
-            return Stream.of(APP_OPEN, APP_COPY,APP_CUT,APP_RENAME,APP_REMOVE, WIDGETS, INSTALL);
-        }else if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_LINUX_APP || itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP ){
+        if( itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DOCUMENT){
+            return Stream.of(APP_OPEN,APP_OPEN_TYPE, APP_COPY,APP_CUT,APP_RENAME,APP_REMOVE);
+        }else if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DIRECTORY ){
+            return Stream.of(APP_OPEN, APP_COPY,APP_CUT,APP_RENAME,APP_REMOVE);
+        }else if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP ){
             return Stream.of(APP_OPEN,APP_REMOVE);
+        }else if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_LINUX_APP){
+            return Stream.of(APP_OPEN,APP_OPEN_TYPE,APP_REMOVE);
         }else{
             return Stream.of(APP_OPEN, APP_REMOVE, WIDGETS, INSTALL);
         }

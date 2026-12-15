@@ -410,10 +410,10 @@ public class ItemClickHandler {
 
 
     public static void appOpenLinuxType(Launcher launcher,ItemInfo item){
-        Map<String,Object> map = FileUtils.getLinuxDesktopFileContent(item.title.toString());
-        String name = map.get("name").toString();
-        String exec = map.get("exec").toString();
-        launcher.selectOpenType(name,exec,item.title.toString());
+        // Map<String,Object> map = FileUtils.getLinuxDesktopFileContent(item.title.toString());
+        // String name = map.get("name").toString();
+        // String exec = map.get("exec").toString();
+        launcher.selectOpenType(item);
    }
 
     public static void copyFiletoClipboard(Launcher launcher,ItemInfo item){
