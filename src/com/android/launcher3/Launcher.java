@@ -116,11 +116,14 @@ import android.animation.Animator;
 import android.animation.AnimatorSet;
 import android.animation.ValueAnimator;
 import android.annotation.TargetApi;
+import android.app.AlertDialog;
 import android.appwidget.AppWidgetHostView;
 import android.appwidget.AppWidgetManager;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentCallbacks2;
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.SharedPreferences;
@@ -287,7 +290,6 @@ import com.android.documentsui.IDocAidlInterface;
 import com.android.documentsui.IDataChangedCallback;
 import android.content.ServiceConnection;
 import android.os.IBinder;
-import android.content.ComponentName;
 import com.android.launcher3.util.FileUtils;
 import com.android.launcher3.util.DbUtils;
 import com.android.launcher3.util.NetUtils;
@@ -3001,13 +3003,18 @@ public class Launcher extends StatefulActivity<LauncherState>
         // return Stream.of(APP_INFO, WIDGETS, INSTALL);
         
         Stream<SystemShortcut.Factory> shortcuts;
-        if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DIRECTORY || itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DOCUMENT){
-            shortcuts = Stream.of(APP_OPEN, APP_COPY,APP_CUT,APP_RENAME,APP_REMOVE, WIDGETS, INSTALL);
-        }else if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_LINUX_APP || itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP ){
-            shortcuts = Stream.of(APP_OPEN,APP_REMOVE);
+        if( itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DOCUMENT){
+            shortcuts = Stream.of(APP_OPEN, APP_OPEN_TYPE,APP_COPY,APP_CUT,APP_RENAME,APP_REMOVE);
+        }else if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DIRECTORY ){
+             shortcuts = Stream.of(APP_OPEN,APP_COPY,APP_CUT,APP_RENAME,APP_REMOVE);
+        }else if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP ){
+             shortcuts = Stream.of(APP_OPEN,APP_REMOVE);
+        }else if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_LINUX_APP  ){
+            shortcuts = Stream.of(APP_OPEN,APP_OPEN_TYPE,APP_REMOVE);
         }else{
             shortcuts = Stream.of(APP_OPEN, APP_REMOVE, WIDGETS, INSTALL);
         }
+
         // Desktop (FDE) launcher: when the right-clicked item belongs to a multi-selection, offer
         // deleting the whole selected group at once.
         if (isInMultiSelection(itemInfo)) {
@@ -3347,7 +3354,7 @@ public class Launcher extends StatefulActivity<LauncherState>
      *   - 重名时自动追加 _1/_2… 后缀，目录递归复制。
      * 全部完成后通知桌面刷新，保证粘贴结果立即可见。
      */
-    private void pasteFromClipboard(){
+    public void pasteFromClipboard(){
         try {
             ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             ClipData clip = null;
@@ -3959,25 +3966,85 @@ public class Launcher extends StatefulActivity<LauncherState>
         }
     }
 
-    public void selectOpenType(String name,String exec,String title){
-       // gotoDocApp(method,title);
+    public void selectOpenType(ItemInfo item){
+        String fileName = item.title != null ? item.title.toString() : null;
+        if (fileName == null || fileName.isEmpty()) {
+            return;
+        }
 
-        String fileName =  name+".desktop";
-        String path = "content://com.android.externalstorage.documents/document/primary:Desktop%2f" + fileName;
-        Uri uri = Uri.parse(path);
+        // 从 .desktop 文件解析出 name/exec(与 ITEM_TYPE_LINUX_APP 分支的做法一致)
+        String name = fileName;
+        String exec = "";
+        try {
+            Map<String,Object> map = FileUtils.getLinuxDesktopFileContent(fileName);
+            if (map != null) {
+                if (map.get("name") != null) {
+                    name = map.get("name").toString();
+                }
+                if (map.get("exec") != null) {
+                    exec = map.get("exec").toString();
+                }
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "selectOpenType: failed to parse " + fileName, e);
+        }
+
+        String path = FileUtils.PATH_ID_DESKTOP + fileName;
+        File file = new File(path);
+        Uri uri = FileProvider.getUriForFile(Launcher.this, ImageActionUtils.AUTHORITY, file);
+
+        // 根据文件扩展名动态获取 MIME 类型, 不写死;.desktop 没有标准注册类型时回退到 vnd.desktop
+        String mimeType = FileUtils.getMimeType(file);
+        if (mimeType == null || mimeType.isEmpty()) {
+            mimeType = "application/vnd.desktop";
+        }
+        Log.d(TAG, "selectOpenType: " + fileName + " -> mimeType " + mimeType);
+
         Intent shareIntent = new Intent(Intent.ACTION_VIEW);
-        shareIntent.setDataAndType(uri, "application/vnd.desktop");
+        shareIntent.setDataAndType(uri, mimeType);
         shareIntent.putExtra("fromOther", "Launcher");
         shareIntent.putExtra("vnc_activity_name", name);
         shareIntent.putExtra("App", name);
-        shareIntent.putExtra("openParams", name+"###"+exec+"###type###"+title);
+        shareIntent.putExtra("openParams", name+"###"+exec+"###type###"+fileName);
         shareIntent.putExtra("docTitle", fileName);
         shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
+
         int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_SINGLE_TOP;
         flags |= Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
         flags |= Intent.FLAG_ACTIVITY_NEW_TASK;
         shareIntent.setFlags(flags);
-        startActivity(shareIntent);
+
+        // 参考 DocumentsUI 的 openDocument 逻辑:
+        // 1. 先检查是否有应用能处理该 Intent, 没有则提示"未找到可打开的应用"
+        if (shareIntent.resolveActivity(getPackageManager()) == null) {
+            showNoApplicationFoundDialog();
+            return;
+        }
+        // 2. 强制走系统自带的 OpenWith 选择器(ResolverDialogHostActivity)
+        shareIntent.setComponent(
+                new ComponentName("android", "com.android.internal.app.ResolverDialogHostActivity"));
+        // 3. 使用新版 OpenWith 时, 即使只有一个可匹配的应用也弹出选择框
+        shareIntent.putExtra(Intent.EXTRA_AUTO_LAUNCH_SINGLE_CHOICE, false);
+        shareIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(shareIntent);
+        } catch (ActivityNotFoundException e) {
+            Log.e(TAG, "selectOpenType: no activity found for " + fileName, e);
+            showNoApplicationFoundDialog();
+        }
+    }
+
+    private void showNoApplicationFoundDialog() {
+        AlertDialog alertDialog = new AlertDialog.Builder(this, R.style.RoundedAlertDialog)
+                .setTitle(R.string.no_application_found_title)
+                .setMessage(R.string.no_application_found_message)
+                .setNegativeButton(R.string.desktop_cancel, null)
+                .setPositiveButton(R.string.desktop_ok, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialogInterface, int i) {
+                        dialogInterface.dismiss();
+                    }
+                }).create();
+        alertDialog.show();
     }
 
 

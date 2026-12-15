@@ -53,8 +53,9 @@ class FakeModelWriter : IModelWriter {
                 actions.add(WriterAction.AddItem(item, item.container))
             }
 
-            override fun addItemsToDatabase(items: List<ItemInfo>) {
+            override fun addItemsToDatabase(items: List<ItemInfo>): List<ItemInfo> {
                 items.forEach { actions.add(WriterAction.AddItem(it, it.container)) }
+                return items
             }
 
             override fun moveItemInDatabase(
@@ -185,8 +186,9 @@ class FakeModelWriter : IModelWriter {
         execute { it.addItemToDatabase(item) }
     }
 
-    override fun addItemsToDatabase(items: List<ItemInfo>) {
+    override fun addItemsToDatabase(items: List<ItemInfo>): List<ItemInfo> {
         execute { it.addItemsToDatabase(items) }
+        return items
     }
 
     override fun moveItemInDatabase(
