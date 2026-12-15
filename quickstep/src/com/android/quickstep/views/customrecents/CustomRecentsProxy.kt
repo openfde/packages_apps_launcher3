@@ -18,6 +18,7 @@ package com.android.quickstep.views.customrecents
 
 import android.content.Context
 import android.graphics.Rect
+import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import android.util.Log
@@ -44,13 +45,15 @@ object CustomRecentsProxy {
     private const val TX_COMMIT_EXIT = 16
     private const val TX_CANCEL_OVERVIEW = 17
 
+    private val clientDeathToken: IBinder = Binder()
+
     private fun getBinder(context: Context): IBinder? =
         SystemUiProxy.INSTANCE.get(context).recentsOverviewBinder
 
     fun isAvailable(context: Context): Boolean = getBinder(context) != null
 
     fun enterOverviewSession(context: Context, displayId: Int): OverviewStateData? =
-        transactSnapshot(context, TX_ENTER_OVERVIEW, "enterOverviewSession", displayId)
+        transactSnapshot(context, TX_ENTER_OVERVIEW, "enterOverviewSession", displayId, clientDeathToken)
 
     fun getOverviewState(context: Context, displayId: Int): OverviewStateData? =
         transactSnapshot(context, TX_GET_OVERVIEW_STATE, "getOverviewState", displayId)
@@ -245,6 +248,7 @@ object CustomRecentsProxy {
         code: Int,
         name: String,
         displayId: Int,
+        clientToken: IBinder? = null,
     ): OverviewStateData? {
         val binder = getBinder(context) ?: return null
         val data = Parcel.obtain()
@@ -252,6 +256,9 @@ object CustomRecentsProxy {
         return try {
             data.writeInterfaceToken(DESCRIPTOR)
             data.writeInt(displayId)
+            if (clientToken != null) {
+                data.writeStrongBinder(clientToken)
+            }
             if (!binder.transact(code, data, reply, 0)) {
                 Log.w(TAG, "$name: transaction rejected")
                 null
