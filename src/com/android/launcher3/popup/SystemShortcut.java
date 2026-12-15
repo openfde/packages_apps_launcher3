@@ -396,8 +396,10 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
             }
             showDeleteConfirmation(launcher, mOriginalView,
                     launcher.getString(R.string.desktop_delete_tips), () -> {
-                        deleteSingleItemAndRebuild(launcher, mOriginalView, mItemInfo,
-                                this::dismissTaskMenuView);
+                        deleteItem(launcher, view, mItemInfo);
+                        launcher.bindForceWorkspace();
+                        // deleteSingleItemAndRebuild(launcher, mOriginalView, mItemInfo,
+                        //         this::dismissTaskMenuView);
                     });
         }
     }
@@ -479,58 +481,8 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
         @Override
         public void onClick(View view) {
             dismissTaskMenuView();
-            Launcher launcher = Launcher.getLauncher(view.getContext());
-            List<View> selected = mSelectedViews;
-            final int count = mSelectedCount;
-            if (count < 2) {
-                // No real multi-selection anymore; behave like a regular single delete.
-                showDeleteConfirmation(launcher, mOriginalView,
-                        launcher.getString(R.string.desktop_delete_tips), () -> {
-                            deleteSingleItemAndRebuild(launcher, mOriginalView, mItemInfo,
-                                    this::dismissTaskMenuView);
-                        });
-                return;
-            }
-            String message = launcher.getString(R.string.desktop_delete_selected_tips, count);
-            showDeleteConfirmation(launcher, mOriginalView, message, () -> {
-                // Snapshot the exact items to delete up front, so that a workspace rebind during
-                // deletion can never change what ends up removed (nor let a stale view break the
-                // loop and silently skip the remaining files).
-                final List<ItemInfo> infos = new ArrayList<>();
-                final List<View> views = new ArrayList<>();
-                for (View selectedView : selected) {
-                    if (selectedView.getTag() instanceof ItemInfo selectedInfo) {
-                        infos.add(selectedInfo);
-                        views.add(selectedView);
-                    }
-                }
-                // Delete the files one at a time on a background thread, waiting for each one to
-                // actually move to the trash before starting the next, and only afterwards remove
-                // the workspace entries and rebuild. If every delete were dispatched as a
-                // fire-and-forget IPC and the workspace force-reloaded immediately, the still
-                // queued trash jobs could be dropped before they run.
-                new Thread(() -> {
-                    try {
-                        for (int i = 0; i < infos.size(); i++) {
-                            launcher.deleteDesktopFileSync(
-                                    buildFilePathForDelete(infos.get(i), views.get(i)));
-                        }
-                    } finally {
-                        launcher.runOnUiThread(() -> {
-                            for (int i = 0; i < infos.size(); i++) {
-                                try {
-                                    launcher.removeItem(views.get(i), infos.get(i), true);
-                                } catch (Exception e) {
-                                    Log.e(TAG, "failed to remove workspace item after delete", e);
-                                }
-                            }
-                            dismissTaskMenuView();
-                            launcher.getWorkspace().clearItemSelection();
-                            launcher.bindForceWorkspace();
-                        });
-                    }
-                }, "delete-selected").start();
-            });
+            deleteSelectedItems(Launcher.getLauncher(view.getContext()), mOriginalView,
+                    mSelectedViews);
         }
     }
 
@@ -566,6 +518,8 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
                     launcher.getString(R.string.desktop_delete_tips), () -> {
                         deleteItem(launcher, view, info);
                         launcher.bindForceWorkspace();
+                        // deleteSingleItemAndRebuild(launcher, mOriginalView, mItemInfo,
+                        //         this::dismissTaskMenuView);
                     });
             return;
         }
@@ -658,6 +612,13 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
             window.setAttributes(params);
         }
         alertDialog.show();
+    }
+
+    private static void deleteItem(Launcher launcher, View view, ItemInfo itemInfo) {
+        launcher.gotoDocApp(FileUtils.DELETE_FILE, buildFilePathForDelete(itemInfo, view));
+        if (view != null) {
+            launcher.removeItem(view, itemInfo, true);
+        }
     }
 
     /**
