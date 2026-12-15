@@ -17,4 +17,12 @@
 <resources>
     <!-- Home screen files -->
     <color name="home_screen_files_folder_icon_color">@color/system_primary_dark</color>
+
+    <!-- PopupContainer body background (dark), matching the desktop right-click menu
+         (@drawable/bg_desktop_menu) used by popup_layout. -->
+    <color name="popup_container_background">#D13C4043</color>
+
+    <!-- Desktop right-click menu (dark) -->
+    <color name="desktop_menu_text_enabled">#E6FFFFFF</color>
+    <color name="desktop_menu_text_disabled">#A8A8A8</color>
 </resources>
