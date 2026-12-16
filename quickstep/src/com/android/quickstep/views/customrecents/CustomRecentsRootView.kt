@@ -36,6 +36,7 @@ import android.view.WindowInsets
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.annotation.Keep
 import com.android.launcher3.DeviceProfile
 import com.android.launcher3.R
 import com.android.launcher3.util.Executors.MAIN_EXECUTOR
@@ -1362,6 +1363,7 @@ class CustomRecentsRootView @JvmOverloads constructor(
         private var activeInstanceRef: WeakReference<CustomRecentsRootView>? = null
 
         /** Called by the in-process Dock plugin (`taskplugin`) to query custom Recents state. */
+        @Keep
         @JvmStatic
         fun isOverviewActive(): Boolean = activeInstanceRef?.get()?.isOverviewOpen == true
 
@@ -1369,6 +1371,7 @@ class CustomRecentsRootView @JvmOverloads constructor(
          * Called by the in-process Dock plugin before executing a Dock action that conflicts with
          * Recents overview: exits overview cleanly and returns true if overview was open.
          */
+        @Keep
         @JvmStatic
         fun dismissOverviewForDockAction(): Boolean {
             val view = activeInstanceRef?.get() ?: return false
