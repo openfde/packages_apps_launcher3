@@ -44,7 +44,8 @@ import kotlin.math.roundToInt
  *   loaded, or crisp window frames while loading).
  * - For fullscreen apps: fills the preview screen + a subtle "全屏" badge.
  * - Selected white ring glow, hover lift, and green drag-over ring (desks only).
- * - Top-right close (`×`) button when [canClose] is true (hidden on the last remaining desk).
+ * - Top-right close (`×`) button on desks when [canClose] is true (hidden on the last desk).
+ * - Top-left restore-to-freeform button on fullscreen cards when [canUnfullscreen] is true.
  * - Centered label below the thumbnail ("桌面 1" or fullscreen app title).
  */
 class CustomDeskCardView(context: Context) : View(context) {
@@ -52,6 +53,7 @@ class CustomDeskCardView(context: Context) : View(context) {
     interface Listener {
         fun onCardClicked(item: OverviewItemInfo)
         fun onCardCloseClicked(item: OverviewItemInfo)
+        fun onCardUnfullscreenClicked(item: OverviewItemInfo)
     }
 
     var listener: Listener? = null
@@ -62,8 +64,10 @@ class CustomDeskCardView(context: Context) : View(context) {
     private var selectedState: Boolean = false
     private var dragOverState: Boolean = false
     private var canClose: Boolean = false
+    private var canUnfullscreen: Boolean = false
     private var hoveredState: Boolean = false
     private var closeHoveredState: Boolean = false
+    private var unfullscreenHoveredState: Boolean = false
     private var wallpaperBitmap: Bitmap? = null
     private var thumbnails: Map<Int, Bitmap> = emptyMap()
 
@@ -81,8 +85,11 @@ class CustomDeskCardView(context: Context) : View(context) {
     private val screenRect = RectF()
     private val clipPath = Path()
     private val miniRect = RectF()
+    private val unfullscreenIconPath = Path()
     private val closeCenterX: Float get() = screenRect.right - 2f * density
     private val closeCenterY: Float get() = screenRect.top + 2f * density
+    private val unfullscreenCenterX: Float get() = screenRect.left + 2f * density
+    private val unfullscreenCenterY: Float get() = screenRect.top + 2f * density
 
     private val screenBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -110,6 +117,13 @@ class CustomDeskCardView(context: Context) : View(context) {
         color = Color.WHITE
         strokeWidth = 1.6f * density
         strokeCap = Paint.Cap.ROUND
+    }
+    private val unfullscreenIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
     }
     private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(170, 18, 24, 34)
@@ -140,6 +154,7 @@ class CustomDeskCardView(context: Context) : View(context) {
         displayH: Int,
         isSelected: Boolean,
         canCloseCard: Boolean,
+        canUnfullscreenCard: Boolean,
         wallpaper: Bitmap?,
         thumbMap: Map<Int, Bitmap>,
     ) {
@@ -148,6 +163,7 @@ class CustomDeskCardView(context: Context) : View(context) {
         displayHeight = displayH.coerceAtLeast(1)
         selectedState = isSelected
         canClose = canCloseCard
+        canUnfullscreen = canUnfullscreenCard
         wallpaperBitmap = wallpaper
         thumbnails = thumbMap
         contentDescription = buildLabel(info)
@@ -199,9 +215,11 @@ class CustomDeskCardView(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
                 val nowCloseHover = canClose && isPointOnClose(event.x, event.y)
-                if (!hoveredState || closeHoveredState != nowCloseHover) {
+                val nowUnfsHover = canUnfullscreen && isPointOnUnfullscreen(event.x, event.y)
+                if (!hoveredState || closeHoveredState != nowCloseHover || unfullscreenHoveredState != nowUnfsHover) {
                     hoveredState = true
                     closeHoveredState = nowCloseHover
+                    unfullscreenHoveredState = nowUnfsHover
                     animate().translationY(-2f * density).setDuration(120).start()
                     invalidate()
                 }
@@ -209,6 +227,7 @@ class CustomDeskCardView(context: Context) : View(context) {
             MotionEvent.ACTION_HOVER_EXIT -> {
                 hoveredState = false
                 closeHoveredState = false
+                unfullscreenHoveredState = false
                 animate().translationY(0f).setDuration(120).start()
                 invalidate()
             }
@@ -224,6 +243,8 @@ class CustomDeskCardView(context: Context) : View(context) {
                 if (event.x >= 0f && event.x <= width && event.y >= 0f && event.y <= height) {
                     if (canClose && isPointOnClose(event.x, event.y)) {
                         listener?.onCardCloseClicked(current)
+                    } else if (canUnfullscreen && isPointOnUnfullscreen(event.x, event.y)) {
+                        listener?.onCardUnfullscreenClicked(current)
                     } else {
                         listener?.onCardClicked(current)
                     }
@@ -236,6 +257,9 @@ class CustomDeskCardView(context: Context) : View(context) {
 
     private fun isPointOnClose(x: Float, y: Float): Boolean =
         hypot((x - closeCenterX).toDouble(), (y - closeCenterY).toDouble()) <= closeHitRadiusPx
+
+    private fun isPointOnUnfullscreen(x: Float, y: Float): Boolean =
+        hypot((x - unfullscreenCenterX).toDouble(), (y - unfullscreenCenterY).toDouble()) <= closeHitRadiusPx
 
     override fun onDraw(canvas: Canvas) {
         val info = item ?: return
@@ -286,9 +310,12 @@ class CustomDeskCardView(context: Context) : View(context) {
             }
         canvas.drawRoundRect(screenRect, cornerRadiusPx, cornerRadiusPx, borderPaint)
 
-        // 4. Close button at top-right (visible when hovered or selected, if closable).
+        // 4. Close button at top-right (desks) / restore-to-freeform button at top-left (fullscreen).
         if (canClose && (hoveredState || selectedState)) {
             drawCloseButton(canvas)
+        }
+        if (canUnfullscreen && (hoveredState || selectedState)) {
+            drawUnfullscreenButton(canvas)
         }
 
         // 5. Centered label underneath.
@@ -392,6 +419,34 @@ class CustomDeskCardView(context: Context) : View(context) {
         val d = 3.8f * density
         canvas.drawLine(closeCenterX - d, closeCenterY - d, closeCenterX + d, closeCenterY + d, closeCrossPaint)
         canvas.drawLine(closeCenterX + d, closeCenterY - d, closeCenterX - d, closeCenterY + d, closeCrossPaint)
+    }
+
+    private fun drawUnfullscreenButton(canvas: Canvas) {
+        val cx = unfullscreenCenterX
+        val cy = unfullscreenCenterY
+        closeBgPaint.color =
+            if (unfullscreenHoveredState) Color.rgb(66, 133, 244) else Color.argb(215, 42, 48, 58)
+        canvas.drawCircle(cx, cy, closeRadiusPx, closeBgPaint)
+
+        // Two inward-pointing diagonal arrows (↘ at top-left, ↖ at bottom-right) indicating
+        // exit fullscreen / restore to freeform desktop window.
+        val outer = 4.4f * density
+        val tip = 1.1f * density
+        val wing = 3.8f * density
+        unfullscreenIconPath.reset()
+        // Top-left inward arrow (↘)
+        unfullscreenIconPath.moveTo(cx - outer, cy - outer)
+        unfullscreenIconPath.lineTo(cx - tip, cy - tip)
+        unfullscreenIconPath.moveTo(cx - tip, cy - wing)
+        unfullscreenIconPath.lineTo(cx - tip, cy - tip)
+        unfullscreenIconPath.lineTo(cx - wing, cy - tip)
+        // Bottom-right inward arrow (↖)
+        unfullscreenIconPath.moveTo(cx + outer, cy + outer)
+        unfullscreenIconPath.lineTo(cx + tip, cy + tip)
+        unfullscreenIconPath.moveTo(cx + tip, cy + wing)
+        unfullscreenIconPath.lineTo(cx + tip, cy + tip)
+        unfullscreenIconPath.lineTo(cx + wing, cy + tip)
+        canvas.drawPath(unfullscreenIconPath, unfullscreenIconPaint)
     }
 
     private fun buildLabel(info: OverviewItemInfo): String {

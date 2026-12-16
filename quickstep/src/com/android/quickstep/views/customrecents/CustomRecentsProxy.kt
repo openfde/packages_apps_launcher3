@@ -44,6 +44,7 @@ object CustomRecentsProxy {
     private const val TX_CLOSE_FULLSCREEN = 15
     private const val TX_COMMIT_EXIT = 16
     private const val TX_CANCEL_OVERVIEW = 17
+    private const val TX_UNFULLSCREEN_TASK = 18
 
     private val clientDeathToken: IBinder = Binder()
 
@@ -237,6 +238,42 @@ object CustomRecentsProxy {
             reply.readException()
         } catch (t: Throwable) {
             Log.w(TAG, "cancelOverviewSession failed", t)
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    /**
+     * Restores a standalone fullscreen task back into a freeform window on [preferredDeskId]
+     * (or an adjacent/active desk if [preferredDeskId] < 0) while staying in overview.
+     *
+     * @return target desk id on success, or -1 on failure.
+     */
+    fun unfullscreenTaskInOverview(
+        context: Context,
+        displayId: Int,
+        taskId: Int,
+        preferredDeskId: Int = -1,
+    ): Int {
+        val binder = getBinder(context) ?: return -1
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(DESCRIPTOR)
+            data.writeInt(displayId)
+            data.writeInt(taskId)
+            data.writeInt(preferredDeskId)
+            if (!binder.transact(TX_UNFULLSCREEN_TASK, data, reply, 0)) {
+                Log.w(TAG, "unfullscreenTaskInOverview: transaction rejected")
+                -1
+            } else {
+                reply.readException()
+                reply.readInt()
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "unfullscreenTaskInOverview failed", t)
+            -1
         } finally {
             data.recycle()
             reply.recycle()
