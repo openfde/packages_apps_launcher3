@@ -184,6 +184,7 @@ import com.google.android.msdl.data.model.MSDLToken;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
@@ -1997,12 +1998,15 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
         try {
             File file = FileUtils.resolveDesktopFile(item.title == null ? "" : item.title.toString());
             if (file == null || !file.isFile()) {
+                Log.w(TAG, "getClipDataForDesktopDocument: no file on disk for title="
+                        + item.title + ", not starting a system drag for it");
                 return null;
             }
+            String[] mimeTypes = getDocumentDragMimeTypes(FileUtils.getMimeType(file));
             Uri uri = FileProvider.getUriForFile(mLauncher, ImageActionUtils.AUTHORITY, file);
             ClipData clip = new ClipData(
                     /* label= */ "",
-                    getDocumentDragMimeTypes(FileUtils.getMimeType(file)),
+                    mimeTypes,
                     new ClipData.Item(uri));
 
             // FDE fork: additionally expose the file through DocumentsUI's Linux-volume documents
@@ -2015,6 +2019,8 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
             if (docUri != null) {
                 clip.addItem(new ClipData.Item(docUri));
             }
+            Log.d(TAG, "getClipDataForDesktopDocument: " + file + " mime=" + Arrays.toString(mimeTypes)
+                    + " items=" + clip.getItemCount() + " uri=" + uri);
             return clip;
         } catch (Exception e) {
             Log.e(TAG, "getClipDataForDesktopDocument: failed for " + item, e);

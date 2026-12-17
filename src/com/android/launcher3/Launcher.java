@@ -3340,6 +3340,8 @@ public class Launcher extends StatefulActivity<LauncherState>
     /** ExternalStorageProvider 主卷(document id 前缀)及文档权限校验用的 provider */
     private static final String EXTERNAL_DOC_ROOT_ID = "primary:";
     private static final String EXTERNAL_DOC_AUTHORITY = "com.android.externalstorage.documents";
+    /** OpenFDE Linux 卷 provider：其 docId 就是容器内的绝对路径 */
+    private static final String LINUX_DOC_AUTHORITY = "com.android.documentsui.linux.user";
 
     /**
      * 实现桌面"粘贴"，逻辑参考 DocumentsUI IpcService#pasteFromClipboard()。
@@ -3427,17 +3429,49 @@ public class Launcher extends StatefulActivity<LauncherState>
     }
 
     /**
-     * 把 external-storage 的 document Uri 解析为真实文件。
-     * 例如 content://com.android.externalstorage.documents/document/primary:Desktop/a.txt
-     *      -> &lt;external storage&gt;/Desktop/a.txt
+     * 把剪贴板 URI 解析为真实文件（支持 external-storage document、OpenFDE Linux
+     * 卷 document、以及来自 Linux 主机的 file:// 引用）。
      *
-     * “primary:” 是 ExternalStorageProvider 主卷的 document id 前缀，可据此把 URI
-     * 映射为 Environment.getExternalStorageDirectory() 下的真实路径。
+     * 例：
+     *   content://com.android.externalstorage.documents/document/primary:Desktop/a.txt
+     *       -> &lt;external storage&gt;/Desktop/a.txt
+     *   content://com.android.documentsui.linux.user/document/&lt;container path&gt;
+     *       -> &lt;container path&gt;（docId 本身就是容器内的绝对路径）
+     *   file://&lt;linux host path&gt;   （Linux 主机复制文件时进入剪贴板）
+     *       -> 通过 FileUtils.hostPathToContainerPath() 换算成容器内路径
      *
      * @return 无法解析或文件不存在时返回 null。
      */
     private File resolveClipboardFile(Uri uri) {
-        if (uri == null || !EXTERNAL_DOC_AUTHORITY.equals(uri.getAuthority())) {
+        if (uri == null) {
+            return null;
+        }
+        // Linux 主机复制文件时，剪贴板里是 file:// 形式的主机路径，
+        // 需换算成容器内能直接访问的真实路径（/volumes/<uuid>/... 或 /data/media/0/...）。
+        if ("file".equals(uri.getScheme())) {
+            String containerPath = FileUtils.hostPathToContainerPath(uri.getPath());
+            if (containerPath == null) {
+                return null;
+            }
+            File src = new File(containerPath);
+            return src.exists() ? src : null;
+        }
+        if (LINUX_DOC_AUTHORITY.equals(uri.getAuthority())) {
+            // OpenFDE Linux 卷的 docId 就是容器内的绝对路径（例如 /volumes/<uuid>/home/...）。
+            final String docId;
+            try {
+                docId = DocumentsContract.getDocumentId(uri);
+            } catch (Exception e) {
+                Log.w(TAG,"resolveClipboardFile: cannot parse document id " + uri, e);
+                return null;
+            }
+            if (docId == null || docId.isEmpty()) {
+                return null;
+            }
+            File src = new File(docId);
+            return src.exists() ? src : null;
+        }
+        if (!EXTERNAL_DOC_AUTHORITY.equals(uri.getAuthority())) {
             return null;
         }
         final String docId;
