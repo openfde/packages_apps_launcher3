@@ -29,6 +29,7 @@ import android.content.Context;
 import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -54,6 +55,7 @@ import com.android.launcher3.AbstractFloatingView;
 import com.android.launcher3.InsettableFrameLayout;
 import com.android.launcher3.R;
 import com.android.launcher3.Utilities;
+import com.android.launcher3.dragndrop.DragController;
 import com.android.launcher3.dragndrop.DragLayer;
 import com.android.launcher3.shortcuts.DeepShortcutView;
 import com.android.launcher3.util.RunnableList;
@@ -61,8 +63,7 @@ import com.android.launcher3.util.Themes;
 import com.android.launcher3.views.ActivityContext;
 import com.android.launcher3.views.BaseDragLayer;
 import android.util.Log;
-import com.android.launcher3.util.FileUtils;
-
+import android.provider.Settings;
 /**
  * A container for shortcuts to deep links and notifications associated with an app.
  *
@@ -128,7 +129,7 @@ public abstract class ArrowPopup<T extends ActivityContext> extends AbstractFloa
 
     // The rect string of the view that the arrow is attached to, in screen reference frame.
     protected int mArrowColor;
-
+    private static final int DOCK_HEIGHT = 68;
     protected float mElevation;
 
     // Tag for Views that have children that will need to be iterated to add styling.
@@ -402,7 +403,7 @@ public abstract class ArrowPopup<T extends ActivityContext> extends AbstractFloa
      * Returns whether or not we should add the arrow.
      */
     protected boolean shouldAddArrow() {
-        return true;
+        return false;
     }
 
     /**
@@ -443,8 +444,8 @@ public abstract class ArrowPopup<T extends ActivityContext> extends AbstractFloa
             @Px int maxHeightPx) {
         measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
 
-        int extraVerticalSpace = mArrowHeight + mArrowOffsetVertical + getExtraVerticalOffset();
-        // The margins are added after we call this method, so we need to account for them here.
+        // The popup is anchored to the current mouse position, so no room is reserved for the
+        // arrow anymore.
         int numVisibleChildren = 0;
         for (int i = getChildCount() - 1; i >= 0; --i) {
             if (getChildAt(i).getVisibility() == VISIBLE) {
@@ -452,107 +453,91 @@ public abstract class ArrowPopup<T extends ActivityContext> extends AbstractFloa
             }
         }
         int childMargins = (numVisibleChildren - 1) * mChildContainerMargin;
-        int height = getMeasuredHeight() + extraVerticalSpace + childMargins;
+        int height = getMeasuredHeight() + childMargins;
         int width = getMeasuredWidth() + getPaddingLeft() + getPaddingRight();
 
         getTargetObjectLocation(mTempRect);
         InsettableFrameLayout dragLayer = getPopupContainer();
         Rect insets = dragLayer.getInsets();
 
-        // Align left (right in RTL) if there is room.
-        int leftAlignedX = mTempRect.left;
-        int rightAlignedX = mTempRect.right - width;
-        mIsLeftAligned = !mIsRtl ? allowAlignLeft : !allowAlignRight;
-        int x = mIsLeftAligned ? leftAlignedX : rightAlignedX;
-
-        // Offset x so that the arrow and shortcut icons are center-aligned with the original icon.
-        int iconWidth = mTempRect.width();
-        int xOffset = iconWidth / 2 - mArrowOffsetHorizontal - mArrowWidth / 2;
-        x += mIsLeftAligned ? xOffset : -xOffset;
-
-        // Check whether we can still align as we originally wanted, now that we've calculated x.
-        if (!allowAlignLeft && !allowAlignRight) {
-            // We've already tried both ways and couldn't make it fit. onLayout() will set the
-            // gravity to CENTER_HORIZONTAL, but continue below to update y.
+        // Use the actual mouse click point when available: the drag controller records the
+        // ACTION_DOWN coordinates (in drag-layer space) before the popup menu is opened. Fall
+        // back to the center of the target rect (which for a workspace-icon popup is just the
+        // icon's center, not where the cursor actually is) when there is no controller/point.
+        DragController dragController = mActivityContext.getDragController();
+        Point downPoint = dragController != null ? dragController.getDownPoint() : null;
+        int mouseX;
+        int mouseY;
+        if (downPoint != null) {
+            mouseX = downPoint.x;
+            mouseY = downPoint.y;
         } else {
-            boolean canBeLeftAligned = x + width + insets.left
-                    < dragLayer.getWidth() - insets.right;
-            boolean canBeRightAligned = x > insets.left;
-            boolean alignmentStillValid = mIsLeftAligned && canBeLeftAligned
-                    || !mIsLeftAligned && canBeRightAligned;
-            if (!alignmentStillValid) {
-                // Try again, but don't allow this alignment we already know won't work.
-                orientAboutObject(allowAlignLeft && !mIsLeftAligned /* allowAlignLeft */,
-                        allowAlignRight && mIsLeftAligned /* allowAlignRight */, maxHeightPx);
-                return;
-            }
+            mouseX = mTempRect.centerX();
+            mouseY = mTempRect.centerY();
         }
+        float newVal = Settings.System.getFloat(getContext().getContentResolver(), "dock_scale",1.0f) * DOCK_HEIGHT;
+        Log.d("ArrowPopup", "ArrowPopup: mouseX = " + mouseX + ", mouseY = " + mouseY
+                + ", width = " + width + ", height = " + height
+                + ", dragLayerW = " + dragLayer.getWidth()
+                + ", dragLayerH = " + dragLayer.getHeight()
+                + ", getBottom() = " + dragLayer.getBottom()
+                + ", getTop() = " + dragLayer.getTop()
+                + ", insets = " + insets.bottom + ",newVal "+newVal);
 
-        // Open above icon if there is room.
-        int iconHeight = mTempRect.height();
-        int y = mTempRect.top - height;
-        int screenHeight =   getResources().getDisplayMetrics().heightPixels;
-        float scale = FileUtils.getDpiScale(mContext);
-       // mIsAboveIcon = (maxHeightPx == 0 ? y (mTempRect.top - maxHeightPx)) > dragLayer.getTop() + insets.top;
-        mIsAboveIcon = screenHeight - (mTempRect.top + iconHeight + height) < 160;
-        Log.d("ArrowPopup"," ArrowPopup: y = " + y + ", maxHeightPx = " + maxHeightPx + ", mTempRect.top = "
-                + mTempRect.top + ", height = " + height + ", iconHeight = "
-                + iconHeight +",mIsAboveIcon "+mIsAboveIcon + ", screenHeight = " + screenHeight + ", insets.top = " + insets.top + ",extraVerticalSpace "+extraVerticalSpace +",scale "+scale);        
-        if (!mIsAboveIcon) {
-            y = mTempRect.top + iconHeight + extraVerticalSpace;
-            //height -= extraVerticalSpace;
-        }else{
-            y = mTempRect.top  - height;
+        // X: the popup's left edge is placed at the mouse position (it opens to the right of the
+        // cursor). When there is no longer enough room on the right, it opens to the left of the
+        // cursor instead and its right edge is placed at the mouse position.
+        int x;
+        int rightLimit = dragLayer.getWidth() - insets.right;
+        if (mouseX + width <= rightLimit) {
+            mIsLeftAligned = true;
+            x = mouseX;
+        } else {
+            mIsLeftAligned = false;
+            x = mouseX - width;
+        }
+        // Final safety clamp so the popup always stays on screen.
+        x = Math.max(insets.left, Math.min(x, rightLimit - width));
+
+        // Y: prefer showing just below the mouse (top edge right next to it); flip to just above
+        // the mouse (bottom edge right next to it) when there is not enough room below, the same
+        // logic used by NewOptionsPopupWindow.showAtLocation().
+        mGravity = 0;
+        int y;
+        if (mouseY + height <= dragLayer.getBottom() - insets.bottom - newVal) {
+            mIsAboveIcon = false;
+            y = mouseY;
+        } else if (mouseY - height >= dragLayer.getTop() + insets.top) {
+            mIsAboveIcon = true;
+            y = mouseY - height;
+        } else {
+            // The popup fits neither above nor below the mouse, so center it in the drag layer.
+            mGravity = Gravity.CENTER_VERTICAL;
+            mIsAboveIcon = true;
+            y = dragLayer.getHeight() / 2 - height / 2;
+        }
+        if (y < dragLayer.getTop() + insets.top) {
+            y = dragLayer.getTop() + insets.top;
         }
 
         // Insets are added later, so subtract them now.
         x -= insets.left;
         y -= insets.top;
 
-        mGravity = 0;
-        if ((insets.top + y + height) > (dragLayer.getBottom() - insets.bottom)) {
-            // The container is opening off the screen, so just center it in the drag layer instead.
-            mGravity = Gravity.CENTER_VERTICAL;
-            // Put the container next to the icon, preferring the right side in ltr (left in rtl).
-            int rightSide = leftAlignedX + iconWidth - insets.left;
-            int leftSide = rightAlignedX - iconWidth - insets.left;
-            if (!mIsRtl) {
-                if (rightSide + width < dragLayer.getRight()) {
-                    x = rightSide;
-                    mIsLeftAligned = true;
-                } else {
-                    x = leftSide;
-                    mIsLeftAligned = false;
-                }
-            } else {
-                if (leftSide > dragLayer.getLeft()) {
-                    x = leftSide;
-                    mIsLeftAligned = false;
-                } else {
-                    x = rightSide;
-                    mIsLeftAligned = true;
-                }
-            }
-            mIsAboveIcon = true;
-        }
-
         setX(x);
+        mArrow.setVisibility(INVISIBLE);
         if (Gravity.isVertical(mGravity)) {
             return;
         }
 
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) getLayoutParams();
-        FrameLayout.LayoutParams arrowLp = (FrameLayout.LayoutParams) mArrow.getLayoutParams();
         if (mIsAboveIcon) {
-            arrowLp.gravity = lp.gravity = Gravity.BOTTOM;
+            lp.gravity = Gravity.BOTTOM;
             lp.bottomMargin =
-                    getPopupContainer().getHeight() - y - getMeasuredHeight() - insets.top;
-            arrowLp.bottomMargin =
-                    lp.bottomMargin - arrowLp.height - mArrowOffsetVertical - insets.bottom;
+                    getPopupContainer().getHeight() - y - height - insets.top;
         } else {
-            arrowLp.gravity = lp.gravity = Gravity.TOP;
+            lp.gravity = Gravity.TOP;
             lp.topMargin = y + insets.top;
-            arrowLp.topMargin = lp.topMargin - insets.top - arrowLp.height - mArrowOffsetVertical;
         }
     }
 
@@ -563,8 +548,11 @@ public abstract class ArrowPopup<T extends ActivityContext> extends AbstractFloa
         // enforce contained is within screen
         BaseDragLayer dragLayer = getPopupContainer();
         Rect insets = dragLayer.getInsets();
-        if (getTranslationX() + l < insets.left
-                || getTranslationX() + r > dragLayer.getWidth() - insets.right) {
+        // x was already clamped to the screen in orientAboutObject() (and had insets subtracted),
+        // so only re-center when the popup actually grew past that clamp (e.g. later child
+        // inflation made it wider than measured during positioning).
+        if (getTranslationX() + l < 0
+                || getTranslationX() + r > dragLayer.getWidth() - insets.right - insets.left) {
             // If we are still off screen, center horizontally too.
             mGravity |= Gravity.CENTER_HORIZONTAL;
         }
@@ -679,15 +667,18 @@ public abstract class ArrowPopup<T extends ActivityContext> extends AbstractFloa
     }
 
     /**
-     * Sets X and Y pivots for the view animation considering arrow position.
+     * Sets X and Y pivots for the view animation considering the popup hugs the mouse and has no
+     * arrow.
      */
     protected void setPivotForOpenCloseAnimation() {
-        int arrowCenter = mArrowOffsetHorizontal + mArrowWidth / 2;
         if (mIsArrowRotated) {
             setPivotX(mIsLeftAligned ? 0f : getMeasuredWidth());
-            setPivotY(arrowCenter);
+            setPivotY(mArrowOffsetHorizontal + mArrowWidth / 2);
         } else {
-            setPivotX(mIsLeftAligned ? arrowCenter : getMeasuredWidth() - arrowCenter);
+            // Horizontally anchored to the edge that sits at the mouse (left when the popup opens
+            // to the right of the cursor, right when it opens to the left); vertically anchored to
+            // the edge that is next to the mouse (bottom when above it, top when below it).
+            setPivotX(mIsLeftAligned ? 0f : getMeasuredWidth());
             setPivotY(mIsAboveIcon ? getMeasuredHeight() : 0f);
         }
     }
