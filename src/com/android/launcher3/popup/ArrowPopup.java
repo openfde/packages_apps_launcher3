@@ -506,7 +506,7 @@ public abstract class ArrowPopup<T extends ActivityContext> extends AbstractFloa
         int y;
         if (mouseY + height <= dragLayer.getBottom() - insets.bottom - newVal) {
             mIsAboveIcon = false;
-            y = mouseY;
+            y = mouseY + 10;
         } else if (mouseY - height >= dragLayer.getTop() + insets.top) {
             mIsAboveIcon = true;
             y = mouseY - height;
