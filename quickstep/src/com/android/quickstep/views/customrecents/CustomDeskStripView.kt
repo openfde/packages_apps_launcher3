@@ -61,6 +61,10 @@ class CustomDeskStripView @JvmOverloads constructor(
 
     private val scrollView = HorizontalScrollView(context).apply {
         isHorizontalScrollBarEnabled = false
+        // Fill viewport when content is narrower than the screen so `row`'s CENTER_HORIZONTAL
+        // gravity centers few cards cleanly, while overflowing content still starts at x=0
+        // (never shifted to negative x where HorizontalScrollView cannot scroll).
+        isFillViewport = true
         clipToPadding = false
         clipChildren = false
         overScrollMode = OVER_SCROLL_NEVER
@@ -100,7 +104,7 @@ class CustomDeskStripView @JvmOverloads constructor(
         clipChildren = false
         clipToPadding = false
         val rowParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
+            gravity = Gravity.START or Gravity.TOP
         }
         scrollView.addView(row, rowParams)
         addView(scrollView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -165,7 +169,7 @@ class CustomDeskStripView @JvmOverloads constructor(
             }
         }
 
-        if (canCreateDesk) {
+        if (canCreateDesk && deskCount < MAX_DESK_COUNT) {
             val addLp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -200,6 +204,23 @@ class CustomDeskStripView @JvmOverloads constructor(
      * @return the target deskId under the pointer, or -1 if none.
      */
     fun updateDragTarget(screenX: Float, screenY: Float, sourceDeskId: Int): Int {
+        scrollView.getLocationOnScreen(tempLoc)
+        val svLeft = tempLoc[0].toFloat()
+        val svTop = tempLoc[1].toFloat()
+        val svRight = svLeft + scrollView.width
+        val svBottom = svTop + scrollView.height
+
+        // Gently auto-scroll the strip when dragging a window near its left/right edges so
+        // off-screen desks can be reached easily.
+        if (screenY in svTop..svBottom && scrollView.width > 0) {
+            val edgeZone = 72f * density
+            val step = (14f * density).roundToInt()
+            when {
+                screenX in svLeft..(svLeft + edgeZone) -> scrollView.scrollBy(-step, 0)
+                screenX in (svRight - edgeZone)..svRight -> scrollView.scrollBy(step, 0)
+            }
+        }
+
         var hitDeskId = -1
         for (card in cardViews) {
             val info = card.getItem() ?: continue
@@ -208,11 +229,11 @@ class CustomDeskStripView @JvmOverloads constructor(
                 continue
             }
             card.getLocationOnScreen(tempLoc)
-            val l = tempLoc[0].toFloat()
+            val l = maxOf(tempLoc[0].toFloat(), svLeft)
             val t = tempLoc[1].toFloat()
-            val r = l + card.width
+            val r = minOf(tempLoc[0].toFloat() + card.width, svRight)
             val b = t + card.height
-            val inside = screenX in l..r && screenY in t..b
+            val inside = l < r && screenX in l..r && screenY in t..b
             card.setDragOver(inside)
             if (inside) {
                 hitDeskId = info.itemId
@@ -307,5 +328,9 @@ class CustomDeskStripView @JvmOverloads constructor(
             canvas.drawLine(cx - arm, cy, cx + arm, cy, plusPaint)
             canvas.drawLine(cx, cy - arm, cx, cy + arm, plusPaint)
         }
+    }
+
+    companion object {
+        const val MAX_DESK_COUNT = 17
     }
 }
