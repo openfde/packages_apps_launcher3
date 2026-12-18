@@ -48,6 +48,7 @@ class CustomDeskStripView @JvmOverloads constructor(
     interface Callback {
         fun onCardSelected(item: OverviewItemInfo)
         fun onCardCloseRequested(item: OverviewItemInfo)
+        fun onCardUnfullscreenRequested(item: OverviewItemInfo)
         fun onCreateDeskRequested()
     }
 
@@ -88,6 +89,10 @@ class CustomDeskStripView @JvmOverloads constructor(
 
             override fun onCardCloseClicked(item: OverviewItemInfo) {
                 callback?.onCardCloseRequested(item)
+            }
+
+            override fun onCardUnfullscreenClicked(item: OverviewItemInfo) {
+                callback?.onCardUnfullscreenRequested(item)
             }
         }
 
@@ -132,14 +137,17 @@ class CustomDeskStripView @JvmOverloads constructor(
         items.forEachIndexed { index, info ->
             val card = CustomDeskCardView(context).apply {
                 listener = cardListener
-                // Requirement 3: last remaining desk cannot be closed; fullscreen apps can always close.
-                val closable = info.isFullscreen || deskCount > 1
+                // Desks: show top-right close button unless it's the last remaining desk.
+                // Fullscreen apps: no close button on the strip; show top-left restore-to-freeform button.
+                val closable = !info.isFullscreen && deskCount > 1
+                val unfullscreenable = info.isFullscreen && deskCount > 0
                 bind(
                     info = info,
                     displayW = displayWidth,
                     displayH = displayHeight,
                     isSelected = info.itemKey == selectedItemKey,
                     canCloseCard = closable,
+                    canUnfullscreenCard = unfullscreenable,
                     wallpaper = wallpaper,
                     thumbMap = thumbnails,
                 )

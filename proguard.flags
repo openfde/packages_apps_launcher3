@@ -103,3 +103,34 @@
 -keepclassmembers class * extends org.greenrobot.eventbus.util.ThrowableFailureEvent {
     <init>(java.lang.Throwable);
 }
+
+# Honor @androidx.annotation.Keep universally so any host class/member annotated
+# for plugin or runtime reflection is never shrunk or renamed by R8.
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers class * {
+    @androidx.annotation.Keep *;
+}
+
+# Host classes & members accessed via runtime reflection by the in-process Dock
+# plugin (com.fde.taskplugin: HostDesktopMode, HostActivityManager, TaskThumbnailLoader).
+# Do NOT use allowshrinking here, because these entry points may have no direct
+# callers inside Launcher3 itself.
+-keep class com.android.quickstep.views.customrecents.CustomRecentsRootView {
+    public static boolean isOverviewActive();
+    public static boolean dismissOverviewForDockAction();
+}
+-keep class com.android.quickstep.SystemUiProxy {
+    public static final ** INSTANCE;
+    ** desktopMode;
+    public *** showDesktopApp(...);
+}
+-keep class com.android.wm.shell.desktopmode.api.IDesktopMode { *; }
+-keep class com.android.wm.shell.desktopmode.api.IDesktopMode$* { *; }
+-keep enum com.android.wm.shell.shared.desktopmode.DesktopTaskToFrontReason { *; }
+-keep class com.android.systemui.shared.system.ActivityManagerWrapper {
+    public static ** getInstance();
+    public ** takeTaskThumbnail(int);
+    public ** getTaskThumbnail(int, boolean);
+    public void removeTask(int);
+}
+-keep class com.android.systemui.shared.recents.model.ThumbnailData { *; }
