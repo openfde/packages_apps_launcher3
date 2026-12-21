@@ -689,6 +689,11 @@ class CustomRecentsRootView @JvmOverloads constructor(
     }
 
     private fun createNewDesk() {
+        val deskCount = state?.items?.count { !it.isFullscreen } ?: 0
+        if (deskCount >= CustomDeskStripView.MAX_DESK_COUNT) {
+            Log.i(TAG, "createNewDesk ignored: desk limit (${CustomDeskStripView.MAX_DESK_COUNT}) reached")
+            return
+        }
         val displayId = currentDisplayId()
         val ok = CustomRecentsProxy.createDeskInOverview(context, displayId)
         Log.i(TAG, "createNewDesk display=$displayId ok=$ok")
