@@ -15,7 +15,9 @@
  */
 package com.android.launcher3
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.os.UserHandle
 import android.util.Log
@@ -29,6 +31,7 @@ import com.android.launcher3.logging.DumpManager.LauncherDumpable
 import com.android.launcher3.model.AllAppsList
 import com.android.launcher3.model.BaseLauncherBinder.BaseLauncherBinderFactory
 import com.android.launcher3.model.BgDataModel
+import com.android.launcher3.model.BgDataModel.ModificationSource
 import com.android.launcher3.model.BgDataModel.ModificationSource.UISurface
 import com.android.launcher3.model.IModelWriter
 import com.android.launcher3.model.ItemInstallQueue
@@ -45,8 +48,10 @@ import com.android.launcher3.model.data.WorkspaceItemInfo
 import com.android.launcher3.model.tasks.CacheDataUpdatedTask
 import com.android.launcher3.pm.UserCache
 import com.android.launcher3.util.DaggerSingletonTracker
+import com.android.launcher3.util.DbUtils
 import com.android.launcher3.util.Executors.MODEL_EXECUTOR
 import com.android.launcher3.util.FileUtils
+import com.android.launcher3.util.ItemInfoMatcher
 import com.android.launcher3.util.PackageUserKey
 import com.android.launcher3.views.ActivityContext
 import java.io.File
@@ -164,6 +169,102 @@ constructor(
             if (synchronized(mCallbacksList) { mCallbacksList.isNotEmpty() }) {
                 startLoader(reason)
             }
+        }
+    }
+
+    /**
+     * Reloads a single workspace item (matched by its [title]) from the DB and re-binds just that
+     * item on the desktop UI, without reloading/re-binding the whole workspace as [forceReload] or
+     * [com.android.launcher3.Launcher#bindWorkspace] do.
+     *
+     * - If the DB still has a row with [title], the item is refreshed (or re-created) from that row
+     *   and only that item is re-bound.
+     * - If the row is gone, the stale in-memory item is removed and its desktop icon is unbound.
+     *
+     * Used when DocumentsUI reports a single-file add/delete on the desktop (see
+     * [com.android.launcher3.Launcher#refreshDesktopFile]), leaving the rest of the desktop
+     * untouched.
+     *
+     * @return a future completing once the single-item update has been processed.
+     */
+    fun forceReloadByTitle(title: String): CompletableFuture<Unit> {
+        val future = CompletableFuture<Unit>()
+        if (mModelDestroyed || !isModelLoaded()) {
+            future.complete(Unit)
+            return future
+        }
+        enqueueModelUpdateTask { taskController, dataModel, _ ->
+            try {
+                val rows = DbUtils.queryItemsFromDatabase(modelDbController, title)
+                val current = dataModel.itemsIdMap.firstOrNull {
+                    it.container == LauncherSettings.Favorites.CONTAINER_DESKTOP &&
+                        title == it.title?.toString()
+                }
+                if (rows.isNullOrEmpty()) {
+                    // No DB row: the item was removed, so drop any stale in-memory entry and
+                    // unbind only its workspace icon. The DB/model is the source of truth for
+                    // the workspace; the file itself may still be on disk because DocumentsUI
+                    // moves it to the trash asynchronously.
+                    if (current != null) {
+                        dataModel.removeItems(
+                            taskController.context,
+                            listOf(current),
+                            ModificationSource.ModelTask,
+                        )
+                        taskController.deleteAndBindComponentsRemoved(
+                            ItemInfoMatcher.ofItems(listOf(current)),
+                            "desktop item removed: $title",
+                        )
+                    }
+                } else {
+                    // Reload the single item from the DB row and re-bind only it.
+                    val row = rows[0]
+                    val target =
+                        if (current != null) {
+                            // Refresh the already loaded in-memory item from the DB row.
+                            current.id = (row["_id"] as Number).toInt()
+                            current.itemType = (row["itemType"] as Number).toInt()
+                            current.cellX = (row["cellX"] as Number).toInt()
+                            current.cellY = (row["cellY"] as Number).toInt()
+                            current.screenId = 0
+                            current.container = LauncherSettings.Favorites.CONTAINER_DESKTOP
+                            current
+                        } else {
+                            buildDesktopItemInfo(row, title)
+                        }
+                    if (target != null) {
+                        dataModel.updateAndDispatchItem(target, ModificationSource.ModelTask)
+                        taskController.bindUpdatedWorkspaceItems(listOf(target))
+                    }
+                }
+                // else: DB row not committed yet for an add; the ModelWriter push from
+                // insertOrUpdateFavorites() binds the item as soon as it commits.
+            } catch (e: Exception) {
+                Log.e(TAG, "forceReloadByTitle failed for $title", e)
+            } finally {
+                future.complete(Unit)
+            }
+        }
+        return future
+    }
+
+    /** Rebuilds a desktop item from a single DB row, mirroring {@code Launcher#addDesktopFiles}. */
+    private fun buildDesktopItemInfo(row: Map<String, Any?>, title: String): WorkspaceItemInfo? {
+        val id = (row["_id"] as? Number)?.toInt() ?: return null
+        val itemType = (row["itemType"] as? Number)?.toInt() ?: return null
+        return WorkspaceItemInfo().apply {
+            this.id = id
+            this.itemType = itemType
+            this.title = title
+            screenId = 0
+            container = LauncherSettings.Favorites.CONTAINER_DESKTOP
+            cellX = (row["cellX"] as? Number)?.toInt() ?: 0
+            cellY = (row["cellY"] as? Number)?.toInt() ?: 0
+            mComponentName = ComponentName(
+                "com.android.documentsui",
+                "com.android.documentsui.LauncherActivity",
+            )
+            intent = Intent().apply { setPackage("com.android.launcher3") }
         }
     }
 
@@ -310,7 +411,7 @@ constructor(
                 // For now, continue posting the binding of AllApps as there are other
                 // issues that arise from that.
                 launcherBinder.bindAllApps()
-                launcherBinder.bindWidgets()
+//                launcherBinder.bindWidgets()
 
                 if (Flags.simplifiedLauncherModelBinding())
                     installQueue.resumeModelPush(ItemInstallQueue.FLAG_LOADER_RUNNING)

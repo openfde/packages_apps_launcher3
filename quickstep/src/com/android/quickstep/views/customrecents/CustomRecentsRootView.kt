@@ -36,6 +36,7 @@ import android.view.WindowInsets
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.annotation.Keep
 import com.android.launcher3.DeviceProfile
 import com.android.launcher3.R
 import com.android.launcher3.util.Executors.MAIN_EXECUTOR
@@ -181,6 +182,11 @@ class CustomRecentsRootView @JvmOverloads constructor(
                 override fun onCardCloseRequested(item: OverviewItemInfo) {
                     if (!isOpen || isExiting) return
                     closeItem(item)
+                }
+
+                override fun onCardUnfullscreenRequested(item: OverviewItemInfo) {
+                    if (!isOpen || isExiting) return
+                    unfullscreenItem(item)
                 }
 
                 override fun onCreateDeskRequested() {
@@ -683,6 +689,11 @@ class CustomRecentsRootView @JvmOverloads constructor(
     }
 
     private fun createNewDesk() {
+        val deskCount = state?.items?.count { !it.isFullscreen } ?: 0
+        if (deskCount >= CustomDeskStripView.MAX_DESK_COUNT) {
+            Log.i(TAG, "createNewDesk ignored: desk limit (${CustomDeskStripView.MAX_DESK_COUNT}) reached")
+            return
+        }
         val displayId = currentDisplayId()
         val ok = CustomRecentsProxy.createDeskInOverview(context, displayId)
         Log.i(TAG, "createNewDesk display=$displayId ok=$ok")
@@ -732,14 +743,27 @@ class CustomRecentsRootView @JvmOverloads constructor(
     private fun closeItem(item: OverviewItemInfo) {
         val currentState = state ?: return
         val items = currentState.items
-        val deskCount = items.count { !it.isFullscreen }
-        // Requirement 3: never close the last remaining desk.
-        if (!item.isFullscreen && deskCount <= 1) {
+        val desks = items.filter { !it.isFullscreen }
+        // Never close the last remaining desk.
+        if (!item.isFullscreen && desks.size <= 1) {
             return
         }
 
         val removeIdx = items.indexOfFirst { it.itemKey == item.itemKey }
         if (removeIdx < 0) return
+
+        // Mirror WM Shell's adjacent-desk migration target (left neighbor, or right neighbor for index 0).
+        val targetDeskId =
+            if (!item.isFullscreen) {
+                val deskIdx = desks.indexOfFirst { it.itemId == item.itemId }
+                when {
+                    deskIdx > 0 -> desks[deskIdx - 1].itemId
+                    deskIdx == 0 && desks.size > 1 -> desks[1].itemId
+                    else -> -1
+                }
+            } else {
+                -1
+            }
 
         val closingCurrent = (item.itemKey == selectedItemKey)
         val ok =
@@ -748,14 +772,22 @@ class CustomRecentsRootView @JvmOverloads constructor(
             } else {
                 CustomRecentsProxy.removeDeskInOverview(context, currentDisplayId(), item.itemId)
             }
-        Log.i(TAG, "closeItem key=${item.itemKey} fs=${item.isFullscreen} ok=$ok")
+        Log.i(TAG, "closeItem key=${item.itemKey} fs=${item.isFullscreen} targetDesk=$targetDeskId ok=$ok")
         if (!ok) return
 
-        // Optimistically remove closed item and re-number remaining desks.
+        // Optimistically remove closed item, migrate its windows to the adjacent desk, and re-number desks.
         var nextDeskNum = 1
         val remaining =
             items.filter { it.itemKey != item.itemKey }.map { existing ->
-                if (!existing.isFullscreen) existing.copy(deskNumber = nextDeskNum++) else existing
+                val merged =
+                    if (!item.isFullscreen && !existing.isFullscreen && existing.itemId == targetDeskId && item.windows.isNotEmpty()) {
+                        val existingIds = existing.windows.map { it.taskId }.toHashSet()
+                        val incoming = item.windows.filter { it.taskId !in existingIds }
+                        existing.copy(windows = incoming + existing.windows)
+                    } else {
+                        existing
+                    }
+                if (!merged.isFullscreen) merged.copy(deskNumber = nextDeskNum++) else merged
             }
         state = currentState.copy(items = remaining)
 
@@ -765,7 +797,7 @@ class CustomRecentsRootView @JvmOverloads constructor(
         }
 
         if (closingCurrent) {
-            // Requirement 3: fall back to left neighbor, or right neighbor if index was 0.
+            // Fall back to left neighbor, or right neighbor if index was 0.
             val fallbackIdx = (removeIdx - 1).coerceAtLeast(0).coerceAtMost(remaining.lastIndex)
             val fallbackItem = remaining[fallbackIdx]
             selectedItemKey = fallbackItem.itemKey
@@ -774,12 +806,95 @@ class CustomRecentsRootView @JvmOverloads constructor(
             backdropView.clearLiveCutouts()
             stageView.animateToItem(fallbackItem, currentSlots, direction = if (removeIdx > 0) -1 else 1)
             presentCurrentItem(applyCutoutsImmediately = false)
+        } else if (!item.isFullscreen && targetDeskId >= 0 && selectedItemKey == targetDeskId) {
+            // User was viewing the adjacent desk that just absorbed the closed desk's windows.
+            val updatedSelected = currentSelectedItem()
+            currentSlots = computeSlotsForItem(updatedSelected)
+            stageView.bindImmediate(updatedSelected, currentSlots)
+            submitStrip()
+            presentCurrentItem(applyCutoutsImmediately = true)
         } else {
             submitStrip()
         }
 
         removeCallbacks(deferredRefreshRunnable)
         postDelayed(deferredRefreshRunnable, 300L)
+    }
+
+    private fun unfullscreenItem(item: OverviewItemInfo) {
+        if (!item.isFullscreen) return
+        val currentState = state ?: return
+        val selected = currentSelectedItem()
+        val preferredDeskId = if (selected != null && !selected.isFullscreen) selected.itemId else -1
+        val targetDeskId =
+            CustomRecentsProxy.unfullscreenTaskInOverview(
+                context = context,
+                displayId = currentDisplayId(),
+                taskId = item.itemId,
+                preferredDeskId = preferredDeskId,
+            )
+        Log.i(TAG, "unfullscreenItem task=${item.itemId} preferred=$preferredDeskId -> targetDesk=$targetDeskId")
+        if (targetDeskId < 0) return
+
+        val wasSelected = (item.itemKey == selectedItemKey)
+        val restoredWin =
+            item.windows.firstOrNull()?.copy(isMinimized = false)
+                ?: OverviewWindowInfo(
+                    taskId = item.itemId,
+                    bounds = Rect(0, 0, resolvedDisplayWidth(), resolvedDisplayHeight()),
+                    isMinimized = false,
+                    title = item.label,
+                    packageName = "",
+                )
+        var targetDeskNumber = 0
+        val updatedItems =
+            currentState.items
+                .filter { it.itemKey != item.itemKey }
+                .map { existing ->
+                    if (!existing.isFullscreen && existing.itemId == targetDeskId) {
+                        targetDeskNumber = existing.deskNumber
+                        val nextWins =
+                            if (existing.windows.none { it.taskId == restoredWin.taskId }) {
+                                listOf(restoredWin) + existing.windows
+                            } else {
+                                existing.windows
+                            }
+                        existing.copy(windows = nextWins)
+                    } else {
+                        existing
+                    }
+                }
+        state = currentState.copy(items = updatedItems)
+
+        val targetDesk = updatedItems.firstOrNull { !it.isFullscreen && it.itemId == targetDeskId }
+        when {
+            wasSelected && targetDesk != null -> {
+                selectedItemKey = targetDesk.itemKey
+                currentSlots = computeSlotsForItem(targetDesk)
+                submitStrip()
+                backdropView.clearLiveCutouts()
+                stageView.animateToItem(targetDesk, currentSlots, direction = -1)
+                presentCurrentItem(applyCutoutsImmediately = false)
+            }
+            selectedItemKey == targetDeskId && targetDesk != null -> {
+                currentSlots = computeSlotsForItem(targetDesk)
+                stageView.bindImmediate(targetDesk, currentSlots)
+                submitStrip()
+                presentCurrentItem(applyCutoutsImmediately = true)
+            }
+            else -> {
+                submitStrip()
+            }
+        }
+        if (targetDeskNumber > 0) {
+            showToast(resources.getString(R.string.desk_task_moved_toast, targetDeskNumber))
+        }
+
+        // Refresh twice so once WM Core commits the new freeform bounds for the unfullscreened
+        // window, the exploded stage layout re-tiles using its actual freeform aspect ratio.
+        removeCallbacks(deferredRefreshRunnable)
+        postDelayed(deferredRefreshRunnable, 220L)
+        postDelayed({ if (isOpen && !isExiting) refreshStateFromShell(preserveSelection = true) }, 500L)
     }
 
     private fun handleWindowDragStarted(taskId: Int, startLocalRect: Rect, thumbnail: Bitmap?) {
@@ -1253,6 +1368,7 @@ class CustomRecentsRootView @JvmOverloads constructor(
         private var activeInstanceRef: WeakReference<CustomRecentsRootView>? = null
 
         /** Called by the in-process Dock plugin (`taskplugin`) to query custom Recents state. */
+        @Keep
         @JvmStatic
         fun isOverviewActive(): Boolean = activeInstanceRef?.get()?.isOverviewOpen == true
 
@@ -1260,6 +1376,7 @@ class CustomRecentsRootView @JvmOverloads constructor(
          * Called by the in-process Dock plugin before executing a Dock action that conflicts with
          * Recents overview: exits overview cleanly and returns true if overview was open.
          */
+        @Keep
         @JvmStatic
         fun dismissOverviewForDockAction(): Boolean {
             val view = activeInstanceRef?.get() ?: return false
