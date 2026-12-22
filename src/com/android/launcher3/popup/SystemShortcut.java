@@ -396,8 +396,15 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
             }
             showDeleteConfirmation(launcher, mOriginalView,
                     launcher.getString(R.string.desktop_delete_tips), () -> {
-                        deleteItem(launcher, view, mItemInfo);
-                        launcher.bindForceWorkspace();
+                        // NOTE: use mOriginalView (the actual workspace icon view), not the
+                        // popup menu's `view`, so removeItem() really detaches the icon.
+                        deleteItem(launcher, mOriginalView, mItemInfo);
+                        // Single-file refresh: only reload this item instead of the whole
+                        // workspace. mItemInfo.title is the DB/desktop item title, not
+                        // necessarily a file path.
+                        if (mItemInfo.title != null) {
+                            launcher.forceReloadByTitle(mItemInfo.title.toString());
+                        }
                         // deleteSingleItemAndRebuild(launcher, mOriginalView, mItemInfo,
                         //         this::dismissTaskMenuView);
                     });
@@ -517,7 +524,12 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
             showDeleteConfirmation(launcher, anchorView,
                     launcher.getString(R.string.desktop_delete_tips), () -> {
                         deleteItem(launcher, view, info);
-                        launcher.bindForceWorkspace();
+                        // Single-file refresh: only reload this item instead of the whole
+                        // workspace. info.title is the DB/desktop item title, not necessarily
+                        // a file path.
+                        if (info.title != null) {
+                            launcher.forceReloadByTitle(info.title.toString());
+                        }
                         // deleteSingleItemAndRebuild(launcher, mOriginalView, mItemInfo,
                         //         this::dismissTaskMenuView);
                     });
@@ -559,7 +571,13 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
                             }
                         }
                         launcher.getWorkspace().clearItemSelection();
-                        launcher.bindForceWorkspace();
+                        // Refresh each removed item individually instead of rebuilding the
+                        // whole workspace.
+                        for (ItemInfo info : infos) {
+                            if (info.title != null) {
+                                launcher.forceReloadByTitle(info.title.toString());
+                            }
+                        }
                     });
                 }
             }, "delete-selected").start();
@@ -643,7 +661,9 @@ public abstract class SystemShortcut<T extends ActivityContext> extends ItemInfo
                         }
                     }
                     onDismissMenu.run();
-                    launcher.bindForceWorkspace();
+                    if (itemInfo.title != null) {
+                        launcher.forceReloadByTitle(itemInfo.title.toString());
+                    }
                 });
             }
         }, "delete-single").start();

@@ -3012,7 +3012,7 @@ public class Launcher extends StatefulActivity<LauncherState>
         }else if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_LINUX_APP  ){
             shortcuts = Stream.of(APP_OPEN,APP_OPEN_TYPE,APP_REMOVE);
         }else{
-            shortcuts = Stream.of(APP_OPEN, APP_REMOVE, WIDGETS, INSTALL);
+            shortcuts = Stream.of(APP_OPEN, APP_REMOVE, INSTALL);
         }
 
         // Desktop (FDE) launcher: when the right-clicked item belongs to a multi-selection, offer
@@ -3156,6 +3156,10 @@ public class Launcher extends StatefulActivity<LauncherState>
 
     public void bindForceWorkspace(){
          getModel().forceReload("REQUEST_CLEAR_DATA");
+    }
+
+    public void forceReloadByTitle(String title){
+        getModel().forceReloadByTitle(title);
     }
 
     public void removeView(int x, int y){
@@ -3303,11 +3307,40 @@ public class Launcher extends StatefulActivity<LauncherState>
                                                                 getModel().getModelDbController(), fileNameToDelete);
                                                     }
                                                 }
+                                                // FDE fork: single-item refresh of this app's icon instead
+                                                // of rebuilding every linux/android app icon (full refresh).
+                                                getModel().forceReloadByTitle(fileNameToDelete);
                                             });
+                                        } else {
+                                            // A .desktop file was added/renamed (no DEL prefix):
+                                            // refresh just this one item instead of re-scanning every
+                                            // linux/android app icon.
+                                            String addFileName = null;
+                                            try{
+                                                String[] arrAdd = params.split("###");
+                                                if(arrAdd.length > 1 && arrAdd[1] != null){
+                                                    addFileName = Paths.get(arrAdd[1]).getFileName().toString();
+                                                }
+                                            }catch(Exception e){
+                                                e.printStackTrace();
+                                            }
+                                            if(addFileName != null && !"".equals(addFileName)
+                                                    && addFileName.endsWith("_fde.desktop")){
+                                                // Android app shortcut: single insert + single refresh.
+                                                String pkg = addFileName.substring(
+                                                        0, addFileName.length() - "_fde.desktop".length());
+                                                addShortCutInternal(pkg, false);
+                                            } else {
+                                                // Other (linux) .desktop: keep the full app re-scan.
+                                                scheduleRefreshLinuxApps(120);
+                                            }
                                         }
-                                        scheduleRefreshLinuxApps(120);
                                     }else{
-                                        refreshDesktopFiles(Launcher.this);
+                                        // FDE fork: single-file update from DocumentsUI, e.g.
+                                        // "UPDATE_DESKTOP ADD###/Desktop/403.jpg" (added) or
+                                        // "UPDATE_DESKTOP DEL###/Desktop/403.jpg" (deleted).
+                                        // Refresh just this one file instead of a full desktop scan.
+                                        updateAppFile(params);
                                     }
                                     // getModel().refreshDeskFileList(Launcher.this);
                                 } 
@@ -3327,6 +3360,23 @@ public class Launcher extends StatefulActivity<LauncherState>
             idocAidl = null;
         }
     };
+
+    private void updateAppFile(String params){
+        String singleFileName = null;
+        try{
+            String[] arrFileName = params.split("###");
+            if(arrFileName.length > 1 && arrFileName[1] != null){
+                singleFileName = Paths.get(arrFileName[1]).getFileName().toString();
+            }
+        }catch(Exception e){
+            e.printStackTrace();
+        }
+        if(singleFileName != null && !"".equals(singleFileName)){
+            refreshDesktopFile(singleFileName);
+        }else{
+            refreshDesktopFiles(Launcher.this);
+        }
+    }
 
     /**
      * 剪贴板中操作类型的 key，与 DocumentsUI(RuntimeDocumentClipper) 一致：
@@ -3418,7 +3468,7 @@ public class Launcher extends StatefulActivity<LauncherState>
                     Log.e(TAG,"pasteFromClipboard: local copy/move failed.", e);
                 } finally {
                     Log.d(TAG,"pasteFromClipboard: done, refresh desktop.");
-                    runOnUiThread(() -> refreshDesktopFiles(Launcher.this));
+//                    runOnUiThread(() -> refreshDesktopFiles(Launcher.this));
                 }
             }, "desktop-paste").start();
         } catch (Exception e) {
@@ -3643,7 +3693,7 @@ public class Launcher extends StatefulActivity<LauncherState>
                 }
                 Log.d(TAG, "copyUrisToDesktop: copied " + copied + "/" + copySrcs.size());
                 if (copied > 0) {
-                    runOnUiThread(() -> refreshDesktopFiles(Launcher.this, requestedDropCell));
+//                    runOnUiThread(() -> refreshDesktopFiles(Launcher.this, requestedDropCell));
                 }
             } finally {
                 if (permissions != null) {
@@ -4094,6 +4144,99 @@ public class Launcher extends StatefulActivity<LauncherState>
                 // bindForceWorkspace();
             }
         });
+    }
+
+    /**
+     * FDE fork: refresh a single desktop file that was added or removed, instead of walking the
+     * whole desktop via {@link #refreshDesktopFiles(Context)}. Used for the DocumentsUI
+     * "UPDATE_DESKTOP" callback whose params identify one file, e.g.
+     * "ADD###/Desktop/403.jpg" (added) or "DEL###/Desktop/403.jpg" (removed).
+     *
+     * {@code fileName} may be a bare file name or an absolute path; only the bare name is used.
+     * Add vs delete is inferred from whether the file still exists on disk.
+     */
+    public void refreshDesktopFile(String fileName){
+        if (fileName == null || "".equals(fileName) || mDesktopSyncExecutor.isShutdown()) {
+            return;
+        }
+        CompletableFuture.supplyAsync(() -> syncSingleDesktopFile(fileName), mDesktopSyncExecutor)
+            .thenAccept(result -> {
+                Log.d(TAG, "refreshDesktopFile " + fileName + " result: " + result);
+                // Reload and rebind only this single desktop item from the DB instead of
+                // refreshing the whole workspace.
+                getModel().forceReloadByTitle(new File(fileName).getName());
+            });
+    }
+
+    /**
+     * Runs on {@link #mDesktopSyncExecutor}. Adds the icon for {@code fileName} if the file
+     * still exists, otherwise removes the matching row from the DB. Mirrors the per-file logic
+     * of {@link #addDesktopFiles(int, List)}.
+     */
+    private int syncSingleDesktopFile(String fileName){
+        try{
+            String bareName = new File(fileName).getName();
+            if("".equals(bareName)){
+                return 0;
+            }
+            File f = new File(FileUtils.getAllDesktopPath(), bareName);
+            if(f.exists()){
+                // ---- ADD ----
+                // .desktop entries (Linux / Android app shortcuts) are owned by refreshLinuxApps().
+                if(f.getName().toLowerCase().contains(".desktop")){
+                    return 0;
+                }
+                boolean found = false;
+                List<Map<String,Object>> listTexts =
+                        DbUtils.queryDesktopTextFilesFromDatabase(getModel().getModelDbController());
+                if(listTexts != null){
+                    found = listTexts.stream().anyMatch(item ->
+                            f.getName().equals(item.get("title").toString()));
+                }
+                // FDE fork: claim synchronously so a concurrent full refresh can't double-insert.
+                if(found || !mClaimedDesktopFiles.add(f.getName())){
+                    return 1; // already present, or claimed by another in-flight pass
+                }
+                List<Point> listIdle =
+                        FileUtils.getAllIdlePoints(Launcher.this, getModel().getModelDbController());
+                if(listIdle == null || listIdle.isEmpty()){
+                    mClaimedDesktopFiles.remove(f.getName());
+                    Log.w(TAG, "refreshDesktopFile: no idle cell left for " + f.getName());
+                    return 0;
+                }
+                Point point = listIdle.get(0);
+                WorkspaceItemInfo info = new WorkspaceItemInfo();
+                info.mComponentName = new ComponentName(
+                        "com.android.documentsui", "com.android.documentsui.LauncherActivity");
+                info.title = f.getName();
+                info.container = -100;
+                info.screenId = 0;
+                Intent intent = new Intent();
+                intent.setPackage("com.android.launcher3");
+                info.intent = intent;
+                info.cellY = point.y;
+                info.cellX = point.x;
+                info.itemType = f.isDirectory()
+                        ? LauncherSettings.Favorites.ITEM_TYPE_DIRECTORY
+                        : LauncherSettings.Favorites.ITEM_TYPE_DOCUMENT;
+                try{
+                    insertOrUpdateFavorites(info);
+                }catch(RuntimeException e){
+                    // FDE fork: release the claim so a later pass can retry.
+                    mClaimedDesktopFiles.remove(f.getName());
+                    throw e;
+                }
+                return 1;
+            }else{
+                // ---- DEL ----
+                mClaimedDesktopFiles.remove(bareName);
+                DbUtils.deleteTitleFromDatabaseSync(getModel().getModelDbController(), bareName);
+                return 1;
+            }
+        }catch(Exception e){
+            e.printStackTrace();
+            return 0;
+        }
     }
 
     public synchronized int addDesktopFiles(int pos,List<Point> listIdle){
@@ -4560,35 +4703,36 @@ public class Launcher extends StatefulActivity<LauncherState>
         }, 100 * 1);
     }
 
+    /**
+     * Refreshes linux desktop app icons with the latest data from
+     * {@link NetUtils#getLinuxDesktopApp()} (the service updates the IconPath image files on
+     * disk when refresh=true), then re-renders just the linux apps so they show the newest icons.
+     * No full desktop rescan/addDesktopFiles is performed.
+     */
     public void refresh(){
         Log.d(TAG," refresh .........");
-        // android.os.Process.killProcess(android.os.Process.myPid());
         ExecutorService executorService = Executors.newFixedThreadPool(1);
-        CompletableFuture<Integer> future = CompletableFuture.supplyAsync(() -> {
-            return addDesktopFiles(0,null);
+        CompletableFuture<List<Map<String,Object>>> future = CompletableFuture.supplyAsync(() -> {
+            // refresh=true tells the backend to re-generate the latest icons on disk,
+            // and returns the up-to-date desktop app list (incl. IconPath).
+            return NetUtils.getLinuxDesktopApp();
         }, executorService);
 
-        future.thenAccept(result -> {
-            Log.d(TAG, "result  "+result );
+        future.thenAccept(latestList -> {
             executorService.shutdown();
-            if(1 == result){
-                try{
-                    ActivityManager activityManager = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-                     List<ActivityManager.RunningTaskInfo> ts = activityManager.getRunningTasks(1);
-                    if (!ts.isEmpty()) {
-                        ComponentName topActivity = ts.get(0).topActivity;
-                        String topActivityStr = topActivity.getClassName();
-                        if(topActivityStr.contains("com.android.launcher3")){
-                            List<ActivityManager.AppTask> tasks = activityManager.getAppTasks();
-                            tasks.get(0).finishAndRemoveTask();
-                        }else{
-                            bindForceWorkspace();
-                        }                
-                    }
-                }catch(Exception e){
-                    e.printStackTrace();
-                }
+            Log.d(TAG, "refresh linux apps count=" + (latestList == null ? null : latestList.size()));
+            if (latestList == null) {
+                return;
             }
+            // Replace the in-memory list so getDesktopMap() resolves the newest IconPath when the
+            // linux app icons are re-rendered below.
+            listDeskTopLinux = latestList;
+            runOnUiThread(() -> {
+                // Re-bind the already loaded model so linux app icons are re-drawn using the
+                // updated IconPath files (no addDesktopFiles / full workspace rebuild).
+                //getModel().rebindCallbacks("refresh-linux-app-icons");
+                getModel().forceReload("");
+            });
         });
     }
 
@@ -4663,7 +4807,10 @@ public class Launcher extends StatefulActivity<LauncherState>
         // }else if("requestFocus".equals(method)){
         //     mOverviewPanel.requestFocus();
         }else if(FileUtils.RELOAD_APP.equals(method)){
-            scheduleRefreshLinuxApps(150);
+            // FDE fork: single-item refresh for the android app icon that was just committed to
+            // the desktop (title = "<packageName>_fde.desktop") instead of re-scanning every
+            // linux/android app icon.
+            addShortCutInternal(message, false);
         }else if(FileUtils.REFRESH_APP.equals(method)){
             refresh();
         }else if(FileUtils.INSERT_APP.equals(method)){
@@ -4700,6 +4847,18 @@ public class Launcher extends StatefulActivity<LauncherState>
     }
 
     private void addShortCut(String packageName ){
+        addShortCutInternal(packageName, true);
+    }
+
+    /**
+     * Adds a single android app shortcut (file "<packageName>_fde.desktop") to the desktop without
+     * a full workspace rebuild.
+     *
+     * @param packageName the android package to add.
+     * @param refreshAfter if true, triggers a single-item refresh after inserting; if false the
+     *                     caller handles the refresh.
+     */
+    private void addShortCutInternal(String packageName, boolean refreshAfter){
         new Thread(new Runnable() {
                 @Override
                 public void run() {
@@ -4725,9 +4884,29 @@ public class Launcher extends StatefulActivity<LauncherState>
                     info.itemType = LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP;
                     info.cellY = listIdle.get(0).y;
                     info.cellX = listIdle.get(0).x;
+                    // Ensure getDesktopMap() can immediately resolve this app's display label so
+                    // the icon shows the app name (not the <pkg>_fde.desktop file name) right away.
+                    ensureDesktopAppEntry(packageName, resolveAndroidAppName(packageName));
                     insertOrUpdateFavorites(info);
-                    EventBus.getDefault().post(new MessageEvent(FileUtils.REFRESH_APP, packageName));
+                    if (refreshAfter) {
+                        EventBus.getDefault().post(new MessageEvent(FileUtils.REFRESH_APP, packageName));
+                    } else {
+                        // Single item refresh instead of the full refresh() re-scan.
+                        getModel().forceReloadByTitle(fileName);
+                    }
                 }
             }).start();
+    }
+
+    /** Resolves the installed app display label for [packageName], falling back to the package name. */
+    private String resolveAndroidAppName(String packageName) {
+        try {
+            PackageManager pm = getPackageManager();
+            ApplicationInfo appInfo = pm.getApplicationInfo(packageName, 0);
+            CharSequence label = pm.getApplicationLabel(appInfo);
+            return TextUtils.isEmpty(label) ? packageName : label.toString();
+        } catch (Exception e) {
+            return packageName;
+        }
     }
 }
