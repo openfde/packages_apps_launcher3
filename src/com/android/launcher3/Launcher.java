@@ -4730,7 +4730,8 @@ public class Launcher extends StatefulActivity<LauncherState>
             runOnUiThread(() -> {
                 // Re-bind the already loaded model so linux app icons are re-drawn using the
                 // updated IconPath files (no addDesktopFiles / full workspace rebuild).
-                getModel().rebindCallbacks("refresh-linux-app-icons");
+                //getModel().rebindCallbacks("refresh-linux-app-icons");
+                getModel().forceReload("");
             });
         });
     }
