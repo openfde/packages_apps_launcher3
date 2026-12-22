@@ -637,28 +637,28 @@ public class CellLayout extends ViewGroup {
             }
         }
 
-        if (mVisualizeDropLocation) {
-            for (int i = 0; i < mDragOutlines.length; i++) {
-                final float alpha = mDragOutlineAlphas[i];
-                if (alpha <= 0) continue;
-                CellLayoutLayoutParams params = mDragOutlines[i];
-                cellToRect(params.getCellX(), params.getCellY(), params.cellHSpan, params.cellVSpan,
-                        mTempOnDrawCellToRect);
-                mVisualizeGridRect.set(mTempOnDrawCellToRect);
-                mVisualizeGridRect.inset(paddingX, paddingY);
+        // if (mVisualizeDropLocation) {
+        //     for (int i = 0; i < mDragOutlines.length; i++) {
+        //         final float alpha = mDragOutlineAlphas[i];
+        //         if (alpha <= 0) continue;
+        //         CellLayoutLayoutParams params = mDragOutlines[i];
+        //         cellToRect(params.getCellX(), params.getCellY(), params.cellHSpan, params.cellVSpan,
+        //                 mTempOnDrawCellToRect);
+        //         mVisualizeGridRect.set(mTempOnDrawCellToRect);
+        //         mVisualizeGridRect.inset(paddingX, paddingY);
 
-                mVisualizeGridPaint.setAlpha(255);
-                mVisualizeGridPaint.setStyle(Paint.Style.STROKE);
-                mVisualizeGridPaint.setColor(Color.argb((int) (alpha),
-                        Color.red(mGridColor), Color.green(mGridColor), Color.blue(mGridColor)));
+        //         mVisualizeGridPaint.setAlpha(255);
+        //         mVisualizeGridPaint.setStyle(Paint.Style.STROKE);
+        //         mVisualizeGridPaint.setColor(Color.argb((int) (alpha),
+        //                 Color.red(mGridColor), Color.green(mGridColor), Color.blue(mGridColor)));
 
-                canvas.save();
-                canvas.translate(getMarginForGivenCellParams(params), 0);
-                canvas.drawRoundRect(mVisualizeGridRect, mGridVisualizationRoundingRadius,
-                        mGridVisualizationRoundingRadius, mVisualizeGridPaint);
-                canvas.restore();
-            }
-        }
+        //         canvas.save();
+        //         canvas.translate(getMarginForGivenCellParams(params), 0);
+        //         canvas.drawRoundRect(mVisualizeGridRect, mGridVisualizationRoundingRadius,
+        //                 mGridVisualizationRoundingRadius, mVisualizeGridPaint);
+        //         canvas.restore();
+        //     }
+        // }
     }
 
     protected float getMarginForGivenCellParams(CellLayoutLayoutParams params) {

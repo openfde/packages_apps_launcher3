@@ -143,7 +143,15 @@ constructor(
                         ?.bindAppWidgetId() ?: return@executeControllerTask null,
                 )
             }
-            ContentUris.withAppendedId(uri, modelDbController.insert(values).toLong())
+            val rowId = modelDbController.insert(values)
+            if (rowId == -1) {
+                // The insert was skipped, e.g. because an item with the same title already
+                // exists.
+                Log.w(TAG, "Failed to insert item, rowId=$rowId")
+                null
+            } else {
+                ContentUris.withAppendedId(uri, rowId.toLong())
+            }
         }
 
     private fun ComponentName.bindAppWidgetId(): Int? {

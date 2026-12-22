@@ -34,4 +34,10 @@
         layout="@layout/overview_empty_recents_message"
         android:visibility="gone"/>
 
+    <com.android.quickstep.views.customrecents.CustomRecentsRootView
+        android:id="@+id/custom_recents_root"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
 </merge>

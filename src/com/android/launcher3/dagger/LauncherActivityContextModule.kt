@@ -15,10 +15,8 @@
  */
 package com.android.launcher3.dagger
 
-import com.android.launcher3.Flags
 import com.android.launcher3.WorkspaceSelectionManager
 import com.android.launcher3.WorkspaceSelectionManagerImpl
-import com.android.launcher3.WorkspaceSelectionManagerStub
 import com.android.launcher3.views.ActivityContext
 import dagger.Module
 import dagger.Provides
@@ -31,10 +29,8 @@ class LauncherActivityContextModule {
     fun provideWorkspaceSelectionManager(
         activityContext: ActivityContext
     ): WorkspaceSelectionManager {
-        return if (Flags.enableWorkspaceSelection()) {
-            WorkspaceSelectionManagerImpl(activityContext)
-        } else {
-            WorkspaceSelectionManagerStub()
-        }
+        // Desktop (FDE) launcher: the workspace selection (click / box selection / multi-drag /
+        // group delete) is always enabled, so always provide the real implementation.
+        return WorkspaceSelectionManagerImpl(activityContext)
     }
 }

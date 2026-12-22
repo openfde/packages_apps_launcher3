@@ -36,6 +36,7 @@ import com.android.internal.jank.Cuj
 import com.android.internal.util.LatencyTracker
 import com.android.launcher3.DeviceProfile
 import com.android.launcher3.anim.AnimatorListeners
+import com.android.launcher3.uioverrides.QuickstepLauncher
 import com.android.launcher3.logger.LauncherAtom
 import com.android.launcher3.logging.StatsLogManager
 import com.android.launcher3.logging.StatsLogManager.LauncherEvent.LAUNCHER_OVERVIEW_SHOW_OVERVIEW_FROM_3_BUTTON
@@ -262,8 +263,27 @@ constructor(
         command: CommandInfo,
         recentsView: RecentsView<*, *>,
         onCallbackResult: () -> Unit,
-    ): Boolean =
-        when (command.type) {
+    ): Boolean {
+        val customRecents =
+            (recentsView.container as? QuickstepLauncher)?.getCustomRecentsRootView()
+        if (customRecents != null && customRecents.isOverviewOpen) {
+            return when (command.type) {
+                HOME -> {
+                    customRecents.cancelAndHide()
+                    if (displaySupportsHomeGesture(command.displayId)) {
+                        recentsView.startHome { onCallbackResult() }
+                        false
+                    } else {
+                        true
+                    }
+                }
+                else -> {
+                    customRecents.commitAndExit()
+                    true
+                }
+            }
+        }
+        return when (command.type) {
             SHOW_ALT_TAB,
             HIDE_ALT_TAB -> {
                 if (recentsView.isHandlingTouch) {
@@ -347,6 +367,7 @@ constructor(
                 }
             }
         }
+    }
 
     private fun getNextToggledTaskView(recentsView: RecentsView<*, *>, displayId: Int): TaskView? {
         val lastToggleInfo = lastToggleInfo[displayId]

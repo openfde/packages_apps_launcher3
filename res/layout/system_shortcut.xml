@@ -21,7 +21,7 @@
     android:id="@+id/system_shortcut"
     android:minHeight="@dimen/bg_popup_item_height"
     android:elevation="@dimen/deep_shortcuts_elevation"
-    android:background="@drawable/middle_item_primary"
+    android:background="@color/text_hover_selector"
     android:theme="@style/PopupItem" >
 
     <include layout="@layout/system_shortcut_content" />

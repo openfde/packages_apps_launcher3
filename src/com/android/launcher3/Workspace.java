@@ -29,6 +29,7 @@ import static com.android.launcher3.LauncherSettings.Favorites.CONTAINER_DESKTOP
 import static com.android.launcher3.LauncherSettings.Favorites.CONTAINER_HOTSEAT;
 import static com.android.launcher3.LauncherSettings.Favorites.CONTAINER_HOTSEAT_PREDICTION;
 import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_APPWIDGET;
+import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_DOCUMENT;
 import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_FILE_SYSTEM_FILE;
 import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_FILE_SYSTEM_FOLDER;
 import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_SYSTEM_DRAG;
@@ -42,6 +43,7 @@ import static com.android.launcher3.LauncherState.FLAG_WORKSPACE_INACCESSIBLE;
 import static com.android.launcher3.LauncherState.HINT_STATE;
 import static com.android.launcher3.LauncherState.NORMAL;
 import static com.android.launcher3.LauncherState.SPRING_LOADED;
+import static com.android.launcher3.MotionEventsUtils.isTrackpadMotionEvent;
 import static com.android.launcher3.MotionEventsUtils.isTrackpadMultiFingerSwipe;
 import static com.android.launcher3.anim.AnimatorListeners.forSuccessCallback;
 import static com.android.launcher3.config.FeatureFlags.FOLDABLE_SINGLE_PAGE;
@@ -62,8 +64,10 @@ import android.appwidget.AppWidgetHostView;
 import android.appwidget.AppWidgetProviderInfo;
 import android.content.ClipData;
 import android.content.ClipDescription;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.LauncherActivityInfo;
 import android.content.pm.LauncherApps;
 import android.content.pm.PackageManager;
@@ -76,11 +80,14 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Parcelable;
 import android.os.Process;
+import android.provider.DocumentsContract;
+import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.util.SparseArray;
 import android.view.DragAndDropPermissions;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
@@ -93,6 +100,7 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
+import androidx.core.content.FileProvider;
 import androidx.core.view.ViewCompat;
 
 import com.android.app.animation.Interpolators;
@@ -131,7 +139,6 @@ import com.android.launcher3.logger.LauncherAtom;
 import com.android.launcher3.logging.InstanceId;
 import com.android.launcher3.logging.StatsLogManager;
 import com.android.launcher3.logging.StatsLogManager.LauncherEvent;
-import com.android.launcher3.model.data.AppInfo;
 import com.android.launcher3.model.data.AppPairInfo;
 import com.android.launcher3.model.data.FolderInfo;
 import com.android.launcher3.model.data.ItemInfo;
@@ -152,6 +159,7 @@ import com.android.launcher3.touch.ItemLongClickListener;
 import com.android.launcher3.touch.WorkspaceTouchListener;
 import com.android.launcher3.util.EdgeEffectCompat;
 import com.android.launcher3.util.Executors;
+import com.android.launcher3.util.FileUtils;
 import com.android.launcher3.util.IntArray;
 import com.android.launcher3.util.IntSet;
 import com.android.launcher3.util.IntSparseArrayMap;
@@ -168,16 +176,19 @@ import com.android.launcher3.widget.NavigableAppWidgetHostView;
 import com.android.launcher3.widget.PendingAddShortcutInfo;
 import com.android.launcher3.widget.PendingAddWidgetInfo;
 import com.android.launcher3.widget.util.WidgetSizeHandler;
+import com.android.quickstep.util.ImageActionUtils;
 import com.android.systemui.plugins.shared.LauncherOverlayManager.LauncherOverlayCallbacks;
 import com.android.systemui.plugins.shared.LauncherOverlayManager.LauncherOverlayTouchProxy;
 
 import com.google.android.msdl.data.model.MSDLToken;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -242,6 +253,12 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
      * CellInfo for the cell that is currently being dragged
      */
     protected CellInfo mDragInfo;
+
+    /**
+     * The group of selected icons being dragged together, or null when the current drag only
+     * involves a single item (or no selection).
+     */
+    private MultiDragCluster mMultiDragCluster;
 
     /**
      * Target drop area calculated during last acceptDrop call.
@@ -510,7 +527,7 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
         mWorkspaceScreens.forEach(cellLayout -> {
             // cellLayout.setPadding(padding.left, padding.top, padding.right, padding.bottom);
             float newVal = Settings.System.getFloat(getContext().getContentResolver(), "dock_scale",1.0f) * DOCK_HEIGHT;
-            cellLayout.setPadding(padding.left, 48, padding.right, dpToPx(Math.round(newVal))  );
+            cellLayout.setPadding(padding.left, (int) (48 * getContext().getResources().getDisplayMetrics().density), padding.right, dpToPx(Math.round(newVal))  );
             cellLayout.setSpaceBetweenCellLayoutsPx(getPageSpacing() / 4);
         });
     }
@@ -1253,6 +1270,18 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
     }
 
     /**
+     * Mouse click-and-drag on the Workspace blank area must not scroll the pages (and must not
+     * start an instant icon drag), regardless of the desktop form factor config. Page switching
+     * is instead done with the mouse wheel, and icons are dragged only via long-press on
+     * BubbleTextView. Without this, holding the mouse and shaking left/right makes the pages and
+     * icons jitter (回弹/抖动). Touch/trackpad dragging is unaffected.
+     */
+    @Override
+    protected boolean shouldIgnoreMouseClickAndDrag(MotionEvent ev) {
+        return !isTrackpadMotionEvent(ev) && ev.isFromSource(InputDevice.SOURCE_MOUSE);
+    }
+
+    /**
      * Needed here because launcher has a fullscreen exclusion rect and doesn't pilfer the pointers.
      */
     @SuppressLint("ClickableViewAccessibility")
@@ -1391,42 +1420,21 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
         super.resetTouchState();
     }
 
+    /**
+     * Launcher 横向滑动（拖拽翻页）已禁用：任何输入（鼠标/触摸/触控板）的横向拖动都不会让
+     * Workspace 进入 {@code mIsBeingDragged} 翻页状态，因此不会切换页面、也不会再出现回弹与
+     * 抖动。同时关闭“按下即拖”的实例拖拽（instant icon drag），图标只能通过长按拖动
+     * （BubbleTextView 自身的 OnLongClickListener / CustomEventsTouchHandler）。
+     *
+     * <p>父类的单参（{@link PagedView#determineScrollingStart(MotionEvent)}）为空实现，真正的
+     * 滚动判定在双参版本里；旧代码会在此处用 {@code super.determineScrollingStart(ev, ...)}
+     * 直接调到双参实现。把本覆写整体留空即可同时堵住两条路径。
+     *
+     * <p>页面仍可通过鼠标滚轮或页码指示器（PaginationArrow / 翻页点）切换。
+     */
     @Override
     protected void determineScrollingStart(MotionEvent ev) {
-        if (maybeStartInstantItemDrag(ev)) {
-            return;
-        }
-        if (!isFinishedSwitchingState() || mIsDownOverHorizontalScrollContent) return;
-
-        float deltaX = ev.getX() - getDownMotionX();
-        float absDeltaX = Math.abs(deltaX);
-        float absDeltaY = Math.abs(ev.getY() - getDownMotionY());
-
-        if (Float.compare(absDeltaX, 0f) == 0) return;
-
-        float slope = absDeltaY / absDeltaX;
-        float theta = (float) Math.atan(slope);
-
-        if (absDeltaX > mTouchSlop || absDeltaY > mTouchSlop) {
-            cancelCurrentPageLongPress();
-        }
-
-        if (theta > MAX_SWIPE_ANGLE) {
-            // Above MAX_SWIPE_ANGLE, we don't want to ever start scrolling the workspace
-            return;
-        } else if (theta > START_DAMPING_TOUCH_SLOP_ANGLE) {
-            // Above START_DAMPING_TOUCH_SLOP_ANGLE and below MAX_SWIPE_ANGLE, we want to
-            // increase the touch slop to make it harder to begin scrolling the workspace. This
-            // results in vertically scrolling widgets to more easily. The higher the angle, the
-            // more we increase touch slop.
-            theta -= START_DAMPING_TOUCH_SLOP_ANGLE;
-            float extraRatio = (float)
-                    Math.sqrt((theta / (MAX_SWIPE_ANGLE - START_DAMPING_TOUCH_SLOP_ANGLE)));
-            super.determineScrollingStart(ev, 1 + TOUCH_SLOP_DAMPING_FACTOR * extraRatio);
-        } else {
-            // Below START_DAMPING_TOUCH_SLOP_ANGLE, we don't do anything special
-            super.determineScrollingStart(ev);
-        }
+        // Intentionally empty: horizontal page sliding and instant icon drag are disabled.
     }
 
     protected void onPageBeginTransition() {
@@ -1762,11 +1770,22 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
      * Clears the selection of all the items on the home screen.
      */
     public void clearItemSelection() {
-        mLauncher.getWorkspaceItemClickHandler().cancelPendingSelection();
+        mLauncher.getWorkspaceItemClickHandler().clearSelection();
+        mLauncher.getActivityComponent().getWorkspaceSelectionManager().clearSelection();
         mapOverItems((info, view) -> {
             view.setSelected(false);
             return false;
         });
+        // Also drop the keyboard focus so that a Tab-key highlight does not linger after a mouse
+        // interaction (keeps the mouse and Tab-key selections in sync).
+        mLauncher.getDragLayer().clearFocus();
+    }
+
+    /**
+     * Returns the views currently selected on the home screen (icons, folders, app pairs).
+     */
+    public Set<View> getSelectedWorkspaceViews() {
+        return mLauncher.getActivityComponent().getWorkspaceSelectionManager().getSelectedViews();
     }
 
     public void onWallpaperTap(MotionEvent ev) {
@@ -1874,8 +1893,17 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
     public void startDrag(CellInfo cellInfo, DragOptions options) {
         View child = cellInfo.cell;
 
-        // An item which is picked up is being moved, so it must not stay selected.
-        child.setSelected(false);
+        // If the dragged item is part of a multi-selection, remember the whole group so that on
+        // drop every selected icon moves together (the group is translated by the same amount as
+        // the anchor item).
+        mMultiDragCluster = MultiDragCluster.capture(mLauncher, child);
+
+        if (mMultiDragCluster == null) {
+            // A single-item drag is starting (the picked-up item is not part of a multi-selection),
+            // so drop the whole current selection: any previously selected icon must not stay
+            // highlighted while a different item is being moved.
+            clearItemSelection();
+        }
 
         mDragInfo = cellInfo;
         child.setVisibility(INVISIBLE);
@@ -1916,6 +1944,13 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
     // drag. Returns null otherwise.
     @Nullable
     private ClipData getClipDataForSystemDrag(ItemInfo item) {
+        // Desktop document items (openfde fork) always go through the system drag so the underlying
+        // file can be shared to other apps (e.g. long-press the desktop icon and drag it into a
+        // WeChat/QQ chat window to send the file), regardless of the AOSP feature flag state.
+        if (item.itemType == ITEM_TYPE_DOCUMENT) {
+            return getClipDataForDesktopDocument(item);
+        }
+
         if (!enableSystemDragToOtherApps()) {
             return null;
         }
@@ -1948,6 +1983,72 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
         intent.putExtra(BaseItemDragListener.EXTRA_WRAPPED_ITEM_INFO, wrappedItem);
 
         return new ClipData(clipDescription, new ClipData.Item(intent));
+    }
+
+    /**
+     * Builds the ClipData for a desktop document (ITEM_TYPE_DOCUMENT) drag. The underlying file is
+     * exposed through the launcher's own {@link FileProvider} (same authority used by
+     * {@link com.android.launcher3.Launcher#openFile(String)} to open desktop files in other apps),
+     * so any receiving app (e.g. WeChat/QQ chat windows) can read the file with the URI permission
+     * granted by {@link View#DRAG_FLAG_GLOBAL_URI_READ} on drop.
+     */
+    @Nullable
+    private ClipData getClipDataForDesktopDocument(ItemInfo item) {
+        try {
+            File file = FileUtils.resolveDesktopFile(item.title == null ? "" : item.title.toString());
+            if (file == null || !file.isFile()) {
+                return null;
+            }
+            Uri uri = FileProvider.getUriForFile(mLauncher, ImageActionUtils.AUTHORITY, file);
+            ClipData clip = new ClipData(
+                    /* label= */ "",
+                    getDocumentDragMimeTypes(FileUtils.getMimeType(file)),
+                    new ClipData.Item(uri));
+
+            // FDE fork: additionally expose the file through DocumentsUI's Linux-volume documents
+            // provider so that dragging the desktop file into a DocumentsUI folder copies it with
+            // DocumentsUI's normal (document-URI based) copy pipeline. The FileProvider item above
+            // is kept first so chat apps (WeChat/QQ) keep receiving the URI they already handle;
+            // DocumentsUI simply skips the FileProvider item and copies the document URI below.
+            Uri docUri = DocumentsContract.buildDocumentUri(
+                    DOCUMENTS_FUSIONVOLUME_AUTHORITY, file.getAbsolutePath());
+            if (docUri != null) {
+                clip.addItem(new ClipData.Item(docUri));
+            }
+            return clip;
+        } catch (Exception e) {
+            Log.e(TAG, "getClipDataForDesktopDocument: failed for " + item, e);
+            return null;
+        }
+    }
+
+    /**
+     * FDE fork: authority of DocumentsUI's Linux-volume DocumentsProvider
+     * (com.android.documentsui.provider.LinuxRootProvider), used to hand Desktop files to
+     * DocumentsUI in the form of document URIs it can copy directly.
+     */
+    private static final String DOCUMENTS_FUSIONVOLUME_AUTHORITY =
+            "com.android.documentsui.fusionvolume";
+
+    /**
+     * Picks the ClipDescription MIME types for a dragged desktop file.
+     *
+     * <p>Image/video/audio keep their real type so chat apps show the proper attachment. Every
+     * other file (including {@code text/*} and extensions with no known type) is additionally
+     * exposed as a generic file ({@code application/octet-stream}). This matters because chat apps
+     * (WeChat/QQ) treat a {@code text/plain} drop as inline text to paste instead of a file
+     * transfer, which otherwise makes .txt and similar files impossible to send; a generic file
+     * MIME ensures the file is sent as an attachment.
+     */
+    private static String[] getDocumentDragMimeTypes(@Nullable String mimeType) {
+        if (mimeType == null) {
+            return new String[]{"application/octet-stream"};
+        }
+        if (mimeType.startsWith("image/") || mimeType.startsWith("video/")
+                || mimeType.startsWith("audio/")) {
+            return new String[]{mimeType};
+        }
+        return new String[]{"application/octet-stream", mimeType};
     }
 
     /**
@@ -2039,13 +2140,18 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
         // TODO(458058227): Move this entire code block to [DragController].
         final ClipData systemDragClipData = getClipDataForSystemDrag(dragObject);
         if (systemDragClipData != null) {
+            boolean isSharedFile = HomeScreenFilesUtilsKt.isFileSystemItem(dragObject)
+                    || dragObject.itemType == ITEM_TYPE_DOCUMENT;
+            int extraDragFlags = isSharedFile
+                    ? DRAG_FLAG_GLOBAL | DRAG_FLAG_GLOBAL_URI_READ
+                            // Only the AOSP home-screen-files feature also grants write access here.
+                            | (HomeScreenFilesUtilsKt.isFileSystemItem(dragObject)
+                                    ? DRAG_FLAG_GLOBAL_URI_WRITE : 0)
+                    : DRAG_FLAG_GLOBAL_SAME_APPLICATION;
             dv = mLauncher.getActivityComponent().getSystemDragController().startDrag(
                     new SystemDragParams(
                             systemDragClipData,
-                            HomeScreenFilesUtilsKt.isFileSystemItem(dragObject)
-                                    ? DRAG_FLAG_GLOBAL | DRAG_FLAG_GLOBAL_URI_READ
-                                            | DRAG_FLAG_GLOBAL_URI_WRITE
-                                    : DRAG_FLAG_GLOBAL_SAME_APPLICATION,
+                            extraDragFlags,
                             /*closeAllOpenViews=*/ false,
                             requireNonNull(drawable),
                             dragObject,
@@ -2131,13 +2237,18 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
                 if (!payload.isAcceptable()) {
                     return false;
                 }
-                // App launch payloads are converted to a workspace item on drop; URIs are only
-                // accepted when the home screen files feature can move them to the home screen.
-                if (!(payload instanceof SystemDragItemInfo.AppLaunchPayload)
-                        && (!(payload instanceof SystemDragItemInfo.UriListPayload uriListPayload)
-                                || !HomeScreenFilesProvider.INSTANCE
-                                        .get(mLauncher)
-                                        .canMoveToHomeScreen(uriListPayload.getUriList()))) {
+                if (payload instanceof SystemDragItemInfo.AppLaunchPayload appPayload
+                        && hasAndroidDesktopApp(appPayload.getPackageName())) {
+                    return false;
+                }
+                // App launch payloads are converted to a workspace item on drop. URIs are accepted
+                // regardless of the home screen files provider: on this fork they are copied into
+                // the desktop folder and their icons are created by refreshDesktopFiles(), so they
+                // don't need a grid cell here.
+                if (payload instanceof SystemDragItemInfo.UriListPayload) {
+                    return true;
+                }
+                if (!(payload instanceof SystemDragItemInfo.AppLaunchPayload)) {
                     return false;
                 }
             }
@@ -2168,6 +2279,14 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
             mTargetCell = findNearestArea((int) mDragViewVisualCenter[0],
                     (int) mDragViewVisualCenter[1], minSpanX, minSpanY, dropTargetLayout,
                     mTargetCell);
+
+            if (mMultiDragCluster != null) {
+                // Multi-selection drag: only track the drop outline at the nearest empty cell; do
+                // not reshuffle the grid for the preview (the whole selected group moves on drop,
+                // so the other selected icons must not be animated around while dragging).
+                return true;
+            }
+
             float distance = dropTargetLayout.getDistanceFromWorkspaceCellVisualCenter(
                     mDragViewVisualCenter[0], mDragViewVisualCenter[1], mTargetCell);
             if (mCreateUserFolderOnDrop && willCreateUserFolder(d.dragInfo,
@@ -2445,6 +2564,16 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
             }
             boolean droppedOnOriginalCellDuringTransition = false;
             if (dropTargetLayout != null && !d.cancelled) {
+                // Multi-selection drag: move the whole selected group together. This is only
+                // supported when dropping back onto the very same workspace page the group came
+                // from; dropping anywhere else falls back to a regular single-item drop.
+                if (mMultiDragCluster != null) {
+                    if (dropTargetLayout == getParentCellLayoutForView(cell)) {
+                        handleMultiDragDrop(d, dropTargetLayout);
+                        return;
+                    }
+                    mMultiDragCluster = null;
+                }
                 // Move internally
                 boolean hasMovedLayouts = (getParentCellLayoutForView(cell) != dropTargetLayout);
                 boolean hasMovedIntoHotseat = mLauncher.isHotseatLayout(dropTargetLayout);
@@ -3207,32 +3336,104 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
     }
 
     /**
-     * Builds a {@link WorkspaceItemInfo} for the given package name by resolving the app's launch
-     * activity, icon and label via the package manager and launcher icon cache.
+     * Checks whether the workspace already has an FDE desktop icon for the given Android package.
      */
-    @Nullable
-    private WorkspaceItemInfo buildWorkspaceItemInfoFromPackage(@Nullable String packageName) {
-        if (packageName == null || packageName.isEmpty()) {
-            return null;
+    private boolean hasAndroidDesktopApp(@Nullable String packageName) {
+        if (TextUtils.isEmpty(packageName)) {
+            return false;
+        }
+        final String fileName = packageName + "_fde.desktop";
+        return mapOverItems((info, view) -> info != null
+                && info.itemType == LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP
+                && (fileName.equals(info.title != null ? info.title.toString() : null)
+                        || packageName.equals(info.appWidgetProvider))) != null;
+    }
+
+    /**
+     * Resolves the display label for an Android package, preferring an explicit label passed from
+     * the drag source and falling back to LauncherApps / PackageManager.
+     */
+    @NonNull
+    private String resolveAppLabel(@NonNull String packageName, @Nullable String appName) {
+        if (!TextUtils.isEmpty(appName)) {
+            return appName;
         }
         final Context context = getContext();
         final PackageManager pm = context.getPackageManager();
         final Intent launchIntent = pm.getLaunchIntentForPackage(packageName);
-        if (launchIntent == null) {
+        if (launchIntent != null) {
+            final LauncherApps launcherApps = context.getSystemService(LauncherApps.class);
+            final LauncherActivityInfo lai = launcherApps.resolveActivity(launchIntent,
+                    Process.myUserHandle());
+            if (lai != null && !TextUtils.isEmpty(lai.getLabel())) {
+                return lai.getLabel().toString();
+            }
+        }
+        try {
+            final ApplicationInfo appInfo = pm.getApplicationInfo(packageName, 0);
+            final CharSequence label = pm.getApplicationLabel(appInfo);
+            if (!TextUtils.isEmpty(label)) {
+                return label.toString();
+            }
+        } catch (PackageManager.NameNotFoundException ignored) {
+        }
+        return packageName;
+    }
+
+    /**
+     * Builds an FDE desktop {@link WorkspaceItemInfo} ({@link
+     * LauncherSettings.Favorites#ITEM_TYPE_ANDROID_APP}) matching the shortcut items created by
+     * {@link SessionCommitReceiver} / {@link Launcher#addLinuxApps} / {@link Launcher#addShortCut}.
+     */
+    @Nullable
+    private WorkspaceItemInfo buildWorkspaceItemInfoFromPackage(
+            @Nullable String packageName, @Nullable String appName) {
+        if (TextUtils.isEmpty(packageName)) {
             return null;
         }
-        final LauncherApps launcherApps = context.getSystemService(LauncherApps.class);
-        final LauncherActivityInfo lai = launcherApps.resolveActivity(launchIntent,
-                Process.myUserHandle());
-        if (lai == null) {
+        final Context context = getContext();
+        final PackageManager pm = context.getPackageManager();
+        if (pm.getLaunchIntentForPackage(packageName) == null) {
             return null;
         }
-        // NOTE: Do not use IconCache#getTitleAndIcon here; it asserts on a worker thread while the
-        // drop is handled on the main thread. The title is resolved directly and the icon is loaded
-        // asynchronously when the item is bound to the workspace.
-        final AppInfo appInfo = new AppInfo(context, lai, Process.myUserHandle());
-        appInfo.title = lai.getLabel();
-        return appInfo.makeWorkspaceItem(context);
+        final String resolvedAppName = resolveAppLabel(packageName, appName);
+        FileUtils.createAllAndroidIconToLinux(context, packageName);
+        Launcher.ensureDesktopAppEntry(packageName, resolvedAppName);
+
+        final String fileName = packageName + "_fde.desktop";
+        final WorkspaceItemInfo info = new WorkspaceItemInfo();
+        info.title = fileName;
+        info.container = CONTAINER_DESKTOP;
+        info.screenId = 0;
+        final Intent intent = new Intent();
+        intent.putExtra("App", fileName);
+        intent.putExtra("Path", FileUtils.isOpenAppFusion() ? ("fde_launch " + packageName) : "");
+        intent.putExtra("packageName", packageName);
+        intent.setPackage(context.getPackageName());
+        info.intent = intent;
+        info.mComponentName = new ComponentName(packageName, packageName + ".MainActivity");
+        info.appWidgetProvider = packageName;
+        info.itemType = LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP;
+        info.spanX = 1;
+        info.spanY = 1;
+        return info;
+    }
+
+    /**
+     * FDE fork: copies the files carried by a system-level {@link SystemDragItemInfo.UriListPayload}
+     * (e.g. files dragged from DocumentsUI) into the desktop folder. {@link Launcher#copyUrisToDesktop}
+     * performs the copy off the main thread and triggers a desktop refresh so the copied files show
+     * up as ITEM_TYPE_DOCUMENT icons. The drag is always a copy; the source files are left intact.
+     */
+    private void dragUrisToDesktop(SystemDragItemInfo.UriListPayload payload, @Nullable int[] dropCell) {
+        final List<Uri> uriList = payload.getUriList();
+        if (uriList == null || uriList.isEmpty()) {
+            if (payload.getPermissions() != null) {
+                payload.getPermissions().release();
+            }
+            return;
+        }
+        mLauncher.copyUrisToDesktop(uriList, payload.getPermissions(), dropCell);
     }
 
     /**
@@ -3244,11 +3445,38 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
      * to add an item to one of the workspace screens.
      */
     private void onDropExternal(final int[] touchXY, final CellLayout cellLayout, DragObject d) {
+        // FDE fork: system drags of files (e.g. from DocumentsUI) are copied into the desktop
+        // folder instead of creating a home-screen file item; refreshDesktopFiles() materializes
+        // the resulting ITEM_TYPE_DOCUMENT icons. The icon is placed at the grid cell nearest to
+        // where the mouse was dropped (touchXY), so the file shows up where the user let go of it.
+        if (d.dragInfo instanceof SystemDragItemInfo dragInfo
+                && dragInfo.getPayload() instanceof SystemDragItemInfo.UriListPayload payload) {
+            int[] dropCell = null;
+            if (touchXY != null && cellLayout != null && !mLauncher.isHotseatLayout(cellLayout)) {
+                // Side-effect free: nearest grid cell to the pointer, only honored if that cell is
+                // actually free (otherwise addDesktopFiles() falls back to auto-placement).
+                mTargetCell = findNearestArea(touchXY[0], touchXY[1], 1, 1, cellLayout, mTargetCell);
+                if (mTargetCell[0] >= 0 && mTargetCell[1] >= 0
+                        && cellLayout.isRegionVacant(mTargetCell[0], mTargetCell[1], 1, 1)) {
+                    dropCell = new int[]{mTargetCell[0], mTargetCell[1]};
+                }
+            }
+            // FDE fork: this path performs no drop animation for the system drag ghost
+            // (LauncherDragView), but DragObject.deferDragViewCleanupPostAnimation defaults to
+            // true here, so DragController.endDrag() defers removing the ghost to a drop
+            // animation that never runs and the ghost is left behind as a blank box. Clear the
+            // flag so the drag view is removed immediately after the drop.
+            d.deferDragViewCleanupPostAnimation = false;
+            dragUrisToDesktop(payload, dropCell);
+            return;
+        }
+
         final int container = mLauncher.isHotseatLayout(cellLayout)
                 ? CONTAINER_HOTSEAT
                 : CONTAINER_DESKTOP;
 
         Optional<SystemDragItemInfo.UriListPayload> systemDragUriListPayload = Optional.empty();
+        Optional<String[]> systemDragAppLaunchPayload = Optional.empty();
 
         if (d.dragInfo instanceof PendingAddShortcutInfo) {
             WorkspaceItemInfo si = ((PendingAddShortcutInfo) d.dragInfo)
@@ -3272,12 +3500,19 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
             d.dragInfo = info;
         } else if (d.dragInfo instanceof SystemDragItemInfo dragInfo
                 && dragInfo.getPayload() instanceof SystemDragItemInfo.AppLaunchPayload payload) {
-            final WorkspaceItemInfo info = buildWorkspaceItemInfoFromPackage(
-                    payload.getPackageName());
-            if (info != null) {
-                info.container = container;
-                d.dragInfo = info;
+            final String packageName = payload.getPackageName();
+            if (TextUtils.isEmpty(packageName)) {
+                return;
             }
+            final String resolvedAppName = resolveAppLabel(packageName, payload.getAppName());
+            final WorkspaceItemInfo info = buildWorkspaceItemInfoFromPackage(
+                    packageName, resolvedAppName);
+            if (info == null) {
+                return;
+            }
+            info.container = container;
+            d.dragInfo = info;
+            systemDragAppLaunchPayload = Optional.of(new String[]{packageName, resolvedAppName});
         }
 
         ItemInfo info = d.dragInfo;
@@ -3402,10 +3637,28 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
             } else {
                 cellLayout.findCellForSpan(mTargetCell, 1, 1);
             }
+            // Mark the .desktop file as pending BEFORE inserting into DB so an in-flight
+            // Launcher#addLinuxApps() cannot mistake the newly dropped DB row for an orphan and
+            // delete it before the .desktop file lands on disk.
+            systemDragAppLaunchPayload.ifPresent(pair ->
+                    Launcher.markPendingDesktopAppCreate(pair[0] + "_fde.desktop"));
+
             // Add the item to DB before adding to screen ensures that the container and other
             // values of the info is properly updated.
             mLauncher.getModelWriter().addOrMoveItemInDatabase(info, container, screenId,
                     mTargetCell[0], mTargetCell[1]);
+
+            // Persist the matching .desktop file strictly after the DB insert commits on
+            // MODEL_EXECUTOR, so DocumentsUI's UPDATE_DESKTOP sync sees the dropped item at its
+            // dropped cell rather than creating a duplicate or removing it.
+            systemDragAppLaunchPayload.ifPresent(pair ->
+                    Executors.MODEL_EXECUTOR.execute(() -> {
+                        try {
+                            FileUtils.createLinuxDesktopFile(mLauncher, pair[1], pair[0]);
+                        } finally {
+                            Launcher.unmarkPendingDesktopAppCreate(pair[0] + "_fde.desktop");
+                        }
+                    }));
 
             addInScreen(view, container, screenId, mTargetCell[0], mTargetCell[1],
                     info.spanX, info.spanY);
@@ -3647,6 +3900,257 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
     }
 
     /**
+     * Handles dropping a multi-selected group of icons onto the same workspace page, translating
+     * the whole group by the same cell delta as the item that was dragged (the anchor).
+     *
+     * <p>The relative layout of the selected icons is preserved; items which would end up outside
+     * of the grid (or overlapping an unselected icon) are shifted to the nearest free cell.
+     * Selection is preserved after the drop.
+     */
+    private void handleMultiDragDrop(DragObject d, CellLayout dropTargetLayout) {
+        MultiDragCluster cluster = mMultiDragCluster;
+        if (cluster == null) return;
+
+        final View cell = cluster.anchorView;
+        // Where the anchor item visually ended up, as its nearest cell (ignoring occupancy).
+        int[] anchorTarget = findNearestArea((int) mDragViewVisualCenter[0],
+                (int) mDragViewVisualCenter[1], cluster.anchorInfo.spanX,
+                cluster.anchorInfo.spanY, dropTargetLayout, mTargetCell);
+        int deltaX = anchorTarget[0] - cluster.anchorOrigCellX;
+        int deltaY = anchorTarget[1] - cluster.anchorOrigCellY;
+
+        // Free the cells currently held by the group so the collision resolution below only sees
+        // the (unselected) items the group cannot overlap.
+        for (MultiDragCluster.ClusterItem item : cluster.items) {
+            if (item.view.getParent() == dropTargetLayout.getShortcutsAndWidgets()) {
+                dropTargetLayout.markCellsAsUnoccupiedForView(item.view);
+            }
+        }
+
+        // Translate every selected item by the same delta and resolve collisions / clamping.
+        for (MultiDragCluster.ClusterItem item : cluster.items) {
+            item.newCellX = item.origCellX + deltaX;
+            item.newCellY = item.origCellY + deltaY;
+        }
+        resolveClusterCollisions(dropTargetLayout, cluster);
+
+        boolean moved = false;
+        for (MultiDragCluster.ClusterItem item : cluster.items) {
+            if (item.newCellX != item.origCellX || item.newCellY != item.origCellY) {
+                moved = true;
+                break;
+            }
+        }
+
+        // Apply the new cells to the views, the in-memory item info and the database.
+        for (MultiDragCluster.ClusterItem item : cluster.items) {
+            item.info.cellX = item.newCellX;
+            item.info.cellY = item.newCellY;
+            item.info.screenId = item.screenId;
+            item.info.container = CONTAINER_DESKTOP;
+            CellLayoutLayoutParams lp = (CellLayoutLayoutParams) item.view.getLayoutParams();
+            lp.setTmpCellX(item.newCellX);
+            lp.setCellX(item.newCellX);
+            lp.setTmpCellY(item.newCellY);
+            lp.setCellY(item.newCellY);
+            lp.cellHSpan = item.spanX;
+            lp.cellVSpan = item.spanY;
+            lp.isLockedToGrid = true;
+            dropTargetLayout.onDropChild(item.view);
+            if (moved) {
+                mLauncher.getModelWriter().modifyItemInDatabase(item.info, item.info.container,
+                        item.info.screenId, item.info.cellX, item.info.cellY,
+                        item.spanX, item.spanY);
+            }
+        }
+
+        if (moved) {
+            // Animate the drag ghost onto the anchor's new position; the anchor cell (kept hidden
+            // during the drag) is revealed again at the end of the animation.
+            mLauncher.getDragLayer().animateViewIntoPosition(d.dragView, cell, -1, this);
+        } else {
+            // Nothing moved (the group was dropped back onto its original spot).
+            d.deferDragViewCleanupPostAnimation = false;
+            cell.setVisibility(VISIBLE);
+        }
+
+        if (!mLauncher.isInState(EDIT_MODE)) {
+            mLauncher.getStateManager().goToState(NORMAL, SPRING_LOADED_EXIT_DELAY);
+        }
+        mStatsLogManager.logger().withItemInfo(d.dragInfo).withInstanceId(d.logInstanceId)
+                .log(LauncherEvent.LAUNCHER_ITEM_DROP_COMPLETED);
+    }
+
+    /**
+     * Assigns a final, non-conflicting cell to every item of a multi-selection cluster. Items are
+     * placed in order of their original distance from the anchor so the group stays coherent, and
+     * any item that would land on an occupied cell or outside of the grid is shifted to the nearest
+     * free cell.
+     */
+    private void resolveClusterCollisions(CellLayout layout, MultiDragCluster cluster) {
+        final int countX = layout.getCountX();
+        final int countY = layout.getCountY();
+        boolean[][] occupied = new boolean[countX][countY];
+        for (int x = 0; x < countX; x++) {
+            for (int y = 0; y < countY; y++) {
+                occupied[x][y] = layout.isOccupied(x, y);
+            }
+        }
+
+        List<MultiDragCluster.ClusterItem> ordered = new ArrayList<>(cluster.items);
+        ordered.sort((a, b) -> Integer.compare(
+                cluster.distanceFromAnchor(a), cluster.distanceFromAnchor(b)));
+
+        for (MultiDragCluster.ClusterItem item : ordered) {
+            int[] cell = nearestFreeCell(layout, occupied, item.newCellX, item.newCellY,
+                    item.spanX, item.spanY);
+            if (cell == null) {
+                // No free cell at all; keep the item where it was.
+                item.newCellX = item.origCellX;
+                item.newCellY = item.origCellY;
+                markOccupied(occupied, item.newCellX, item.newCellY, item.spanX, item.spanY);
+            } else {
+                item.newCellX = cell[0];
+                item.newCellY = cell[1];
+                markOccupied(occupied, item.newCellX, item.newCellY, item.spanX, item.spanY);
+            }
+        }
+    }
+
+    private static boolean canPlace(CellLayout layout, boolean[][] occupied,
+            int cellX, int cellY, int spanX, int spanY) {
+        if (cellX < 0 || cellY < 0 || cellX + spanX > occupied.length
+                || cellY + spanY > occupied[0].length) {
+            return false;
+        }
+        for (int x = cellX; x < cellX + spanX; x++) {
+            for (int y = cellY; y < cellY + spanY; y++) {
+                if (occupied[x][y]) return false;
+            }
+        }
+        return true;
+    }
+
+    private static void markOccupied(boolean[][] occupied,
+            int cellX, int cellY, int spanX, int spanY) {
+        for (int x = cellX; x < cellX + spanX && x < occupied.length; x++) {
+            for (int y = cellY; y < cellY + spanY && y < occupied[0].length; y++) {
+                occupied[x][y] = true;
+            }
+        }
+    }
+
+    /** Finds the free cell closest to (cellX, cellY), or null if there is no free cell. */
+    private int[] nearestFreeCell(CellLayout layout, boolean[][] occupied,
+            int cellX, int cellY, int spanX, int spanY) {
+        if (canPlace(layout, occupied, cellX, cellY, spanX, spanY)) {
+            return new int[]{cellX, cellY};
+        }
+        int maxRadius = Math.max(occupied.length, occupied[0].length);
+        for (int radius = 1; radius <= maxRadius; radius++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dy = -radius; dy <= radius; dy++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) != radius) continue;
+                    int nx = cellX + dx;
+                    int ny = cellY + dy;
+                    if (canPlace(layout, occupied, nx, ny, spanX, spanY)) {
+                        return new int[]{nx, ny};
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Captures the currently selected icons together with their cell positions when a drag starts
+     * on one of them. Returns null when the dragged view is not part of a multi-selection (or when
+     * there is nothing else selected), in which case the workspace behaves like a single-item drag.
+     */
+    private static final class MultiDragCluster {
+
+        final View anchorView;
+        final ItemInfo anchorInfo;
+        final int anchorOrigCellX;
+        final int anchorOrigCellY;
+        final List<ClusterItem> items = new ArrayList<>();
+
+        private MultiDragCluster(View anchorView, ItemInfo anchorInfo,
+                int anchorOrigCellX, int anchorOrigCellY) {
+            this.anchorView = anchorView;
+            this.anchorInfo = anchorInfo;
+            this.anchorOrigCellX = anchorOrigCellX;
+            this.anchorOrigCellY = anchorOrigCellY;
+        }
+
+        int distanceFromAnchor(ClusterItem item) {
+            return Math.abs(item.origCellX - anchorOrigCellX)
+                    + Math.abs(item.origCellY - anchorOrigCellY);
+        }
+
+        static MultiDragCluster capture(Launcher launcher, View child) {
+            if (!(child.getTag() instanceof ItemInfo)) return null;
+            Set<View> selected = launcher.getActivityComponent()
+                    .getWorkspaceSelectionManager().getSelectedViews();
+            if (selected.size() <= 1 || !selected.contains(child)) return null;
+
+            MultiDragCluster cluster = null;
+            List<ClusterItem> ordered = new ArrayList<>();
+
+            // Put the anchor item first so that it defines the primary drop location.
+            for (View view : selected) {
+                if (view == child) {
+                    CellPos pos = launcher.getCellPosMapper().mapModelToPresenter(
+                            (ItemInfo) child.getTag());
+                    ItemInfo info = (ItemInfo) child.getTag();
+                    cluster = new MultiDragCluster(child, info, pos.cellX, pos.cellY);
+                    ordered.add(makeItem(view, info, pos));
+                    break;
+                }
+            }
+            if (cluster == null) return null;
+
+            for (View view : selected) {
+                if (view == child || !(view.getTag() instanceof ItemInfo info)) continue;
+                CellPos pos = launcher.getCellPosMapper().mapModelToPresenter(info);
+                // Only include items on the same workspace page as the anchor to keep the group
+                // move predictable.
+                if (pos.screenId == cluster.anchorInfo.screenId) {
+                    ordered.add(makeItem(view, info, pos));
+                }
+            }
+            cluster.items.addAll(ordered);
+            return cluster.items.size() > 1 ? cluster : null;
+        }
+
+        private static ClusterItem makeItem(View view, ItemInfo info, CellPos pos) {
+            ClusterItem item = new ClusterItem();
+            item.view = view;
+            item.info = info;
+            item.spanX = info.spanX;
+            item.spanY = info.spanY;
+            item.screenId = pos.screenId;
+            item.container = info.container;
+            item.origCellX = pos.cellX;
+            item.origCellY = pos.cellY;
+            return item;
+        }
+
+        static final class ClusterItem {
+            View view;
+            ItemInfo info;
+            int spanX;
+            int spanY;
+            int screenId;
+            int container;
+            int origCellX;
+            int origCellY;
+            int newCellX;
+            int newCellY;
+        }
+    }
+
+    /**
      * Called at the end of a drag which originated on the workspace.
      */
     public void onDropCompleted(final View target, final DragObject d,
@@ -3673,6 +4177,7 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
         if (d.cancelled && cell != null) {
             cell.setVisibility(VISIBLE);
         }
+        mMultiDragCluster = null;
         mDragInfo = null;
     }
 

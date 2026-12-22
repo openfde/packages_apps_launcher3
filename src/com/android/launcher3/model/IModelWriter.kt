@@ -127,7 +127,15 @@ interface IModelWriter {
 
     fun addItemToDatabase(item: ItemInfo, container: Int, screenId: Int, cellX: Int, cellY: Int)
 
-    fun addItemsToDatabase(items: List<ItemInfo>)
+    /**
+     * Adds the provided items to the database, assigning an ID to each item.
+     *
+     * Items whose non-empty title already exists in the model are skipped, so that only one
+     * item can be saved per title.
+     *
+     * @return The list of items that will actually be added to the database.
+     */
+    fun addItemsToDatabase(items: List<ItemInfo>): List<ItemInfo>
 
     fun deleteItemFromDatabase(item: ItemInfo, reason: String?)
 
@@ -164,9 +172,13 @@ interface TransactionContext {
     /**
      * Adds multiple items to the database.
      *
+     * Items whose non-empty title already exists (in the model or earlier in [items]) are
+     * skipped, so that only one item can be saved per title.
+     *
      * @param items The list of [ItemInfo] to add.
+     * @return The list of items that were actually added to the database.
      */
-    fun addItemsToDatabase(items: List<ItemInfo>)
+    fun addItemsToDatabase(items: List<ItemInfo>): List<ItemInfo>
 
     /**
      * Moves an item in the database to a new container, screen, and cell coordinates.

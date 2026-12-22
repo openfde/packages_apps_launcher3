@@ -21,10 +21,8 @@ import static android.view.MotionEvent.ACTION_MOVE;
 import static android.view.MotionEvent.ACTION_POINTER_UP;
 import static android.view.MotionEvent.ACTION_UP;
 
-import static com.android.launcher3.Flags.enableWorkspaceSelection;
 import static com.android.launcher3.LauncherState.ALL_APPS;
 import static com.android.launcher3.LauncherState.NORMAL;
-import static com.android.launcher3.Utilities.shouldEnableMouseInteractionChanges;
 import static com.android.launcher3.logging.StatsLogManager.LauncherEvent.LAUNCHER_ALLAPPS_CLOSE_TAP_OUTSIDE;
 import static com.android.launcher3.logging.StatsLogManager.LauncherEvent.LAUNCHER_SPLIT_SELECTION_EXIT_INTERRUPTED;
 import static com.android.launcher3.logging.StatsLogManager.LauncherEvent.LAUNCHER_WORKSPACE_LONGPRESS;
@@ -86,9 +84,8 @@ public class WorkspaceTouchListener extends GestureDetector.SimpleOnGestureListe
         // likely to cause movement.
         mTouchSlop = 2 * ViewConfiguration.get(launcher).getScaledTouchSlop();
         mGestureDetector = new GestureDetector(workspace.getContext(), this);
-        mBoxSelectionHelper = enableWorkspaceSelection()
-                ? new BoxSelectionHelper(launcher, workspace)
-                : null;
+        // Desktop (FDE) launcher: the mouse box selection of home screen items is always enabled.
+        mBoxSelectionHelper = new BoxSelectionHelper(launcher, workspace);
     }
 
     @Override
@@ -167,8 +164,14 @@ public class WorkspaceTouchListener extends GestureDetector.SimpleOnGestureListe
 
         if (action == ACTION_UP || action == ACTION_POINTER_UP) {
             if (!mWorkspace.isHandlingTouch()) {
-                // Tapping the empty space of the home screen clears the item selection.
-                mWorkspace.clearItemSelection();
+                // Tapping the empty space of the home screen clears the item selection — unless
+                // this UP just finished a mouse box selection, which already applied its selected
+                // items. Without this, the box-selected items would be cleared immediately after
+                // the box selection ends (isHandlingTouch() is always false for mouse now that
+                // horizontal page dragging is disabled).
+                if (mWorkspace.getSelectedWorkspaceViews().isEmpty()) {
+                    mWorkspace.clearItemSelection();
+                }
                 final CellLayout currentPage =
                         (CellLayout) mWorkspace.getChildAt(mWorkspace.getCurrentPage());
                 if (currentPage != null) {
@@ -208,9 +211,16 @@ public class WorkspaceTouchListener extends GestureDetector.SimpleOnGestureListe
 
     @Override
     public void onLongPress(MotionEvent event) {
-        if (event.getSource() == InputDevice.SOURCE_MOUSE && shouldEnableMouseInteractionChanges(
-                mWorkspace.getContext())) {
-            // Stop mouse long press events from showing the menu.
+        if (event.getSource() == InputDevice.SOURCE_MOUSE) {
+            // Mouse long-press on the Workspace/CellLayout background is disabled entirely:
+            // no menu, and the rest of this touch stream is swallowed (via
+            // STATE_PENDING_PARENT_INFORM, which delivers an ACTION_CANCEL to the workspace)
+            // so that a subsequent drag cannot start a page swipe that would spring back
+            // (回弹) and make the icons jitter.
+            if (mLongPressState == STATE_REQUESTED) {
+                mLongPressState = STATE_PENDING_PARENT_INFORM;
+                mWorkspace.getParent().requestDisallowInterceptTouchEvent(true);
+            }
             return;
         }
         maybeShowMenu();

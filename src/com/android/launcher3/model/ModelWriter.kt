@@ -74,26 +74,43 @@ open class ModelWriter(
             this.addItemsToDatabase(listOf(item))
         }
 
-        override fun addItemsToDatabase(items: List<ItemInfo>) {
-            items.forEach {
+        override fun addItemsToDatabase(items: List<ItemInfo>): List<ItemInfo> {
+            // Items with a title that is already in use (by an existing item or by an item
+            // added earlier in this batch) are not persisted, so that only one item can be
+            // saved per title.
+            val newItems = synchronized(bgDataModel) {
+                filterItemsWithDuplicateTitlesLocked(items)
+            }
+
+            newItems.forEach {
                 if (it.id == ItemInfo.NO_ID) {
                     it.id = model.modelDbController.generateNewItemId()
                 }
             }
-            outChangeLog.itemsAdded.addAll(items)
             val stackTrace = Throwable().stackTrace
-            for (item in items) {
+            // The database enforces title uniqueness as well, so an item may still be
+            // skipped (e.g. if its title was inserted by a concurrent transaction between
+            // the check above and the insert). Only items that were actually inserted are
+            // added to the model.
+            val addedItems = mutableListOf<ItemInfo>()
+            for (item in newItems) {
                 val writer = ContentWriter(context)
                 item.onAddToDatabase(writer)
                 writer.put(Favorites._ID, item.id)
-                model.modelDbController.insert(writer.getValues(context))
+                if (model.modelDbController.insert(writer.getValues(context)) == -1) {
+                    Log.w(TAG, "Skipping item with an existing title: " + item.title)
+                    continue
+                }
+                addedItems.add(item)
             }
+            outChangeLog.itemsAdded.addAll(addedItems)
             synchronized(bgDataModel) {
-                for (item in items) {
+                for (item in addedItems) {
                     checkItemInfoLocked(item.id, item, stackTrace)
                 }
-                bgDataModel.addItems(context, items, modificationSource)
+                bgDataModel.addItems(context, addedItems, modificationSource)
             }
+            return addedItems
         }
 
         override fun moveItemInDatabase(
@@ -297,6 +314,33 @@ open class ModelWriter(
         }
     }
 
+    /**
+     * Removes the items from [items] whose non-empty title already exists in the model or
+     * appears earlier in [items], so that at most one item can be saved per title. Items
+     * without a title are never filtered out.
+     *
+     * Must be called while holding the lock on [bgDataModel].
+     */
+    private fun filterItemsWithDuplicateTitlesLocked(items: List<ItemInfo>): List<ItemInfo> {
+        val usedTitles = HashSet<String>()
+        for (item in bgDataModel.itemsIdMap) {
+            val title = item.title?.toString()
+            if (!title.isNullOrEmpty()) {
+                usedTitles.add(title)
+            }
+        }
+        val result = ArrayList<ItemInfo>(items.size)
+        for (item in items) {
+            val title = item.title?.toString()
+            if (title.isNullOrEmpty() || usedTitles.add(title)) {
+                result.add(item)
+            } else {
+                Log.w(TAG, "Skipping item with an existing title: $title")
+            }
+        }
+        return result
+    }
+
     private fun checkItemInfoLocked(
         itemId: Int,
         item: ItemInfo,
@@ -420,15 +464,27 @@ open class ModelWriter(
     /**
      * Add provided items to the database. Also assigns an ID to each item.
      *
+     * Items whose non-empty title already exists in the model are skipped, so that only one
+     * item can be saved per title.
+     *
+     * @return The list of items that will actually be added to the database.
+     *
      * TODO(b/457449059): Remove this method.
      */
-    override fun addItemsToDatabase(items: List<ItemInfo>) {
+    override fun addItemsToDatabase(items: List<ItemInfo>): List<ItemInfo> {
         items.forEach {
             if (it.id == ItemInfo.NO_ID) {
                 it.id = model.modelDbController.generateNewItemId()
             }
         }
-        execute { it.addItemsToDatabase(items) }
+        // Filter out items with a duplicate title so that callers can bind only the items
+        // that will actually be added. The same check is performed again on the model
+        // thread when the transaction runs.
+        val newItems = synchronized(bgDataModel) {
+            filterItemsWithDuplicateTitlesLocked(items)
+        }
+        execute { it.addItemsToDatabase(newItems) }
+        return newItems
     }
 
     /**

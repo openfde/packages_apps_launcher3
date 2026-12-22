@@ -4,8 +4,10 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import android.util.Log;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.Files;
 
@@ -153,7 +155,7 @@ public class FileUtils {
 
     public static final String FDE_APP_FUSION = "fde.app_fusion";
 
-    public static final String OPEN_APP_FUSION = "1";
+    public static final String OPEN_APP_FUSION = "0";
 
     public static final String FDE_INIT_DONE = "persist.fde.init.done";
     
@@ -469,15 +471,17 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
                     Log.i(TAG, "createAllAndroidIconToLinux md5 : " + md5 + ",path: " + path + ",packName: " + appInfo.packageName);
                     File file = new File(path);
                     if (!file.exists() && !path.contains(" ")) {
-                        drawableToPng(context, icon, path);
+                        drawableToWatermarkPng(context, icon, path);
                     }
 
-                    String filePath =  PATH_ID_DESKTOP + md5+"_fde.png";
+                    String filePath = rootPath + md5 + "_fde.png";
                     File fa = new File(filePath);
                     if(!fa.exists()){
                         ApplicationInfo applicationInfo = packageManager.getApplicationInfo(md5, 0);
                         Drawable ic  = applicationInfo.loadIcon(packageManager);
                         drawableToPng(context,md5,ic);
+                    } else if ("".equals(SPUtils.getUserInfo(context, md5))) {
+                        SPUtils.putUserInfo(context, md5, filePath);
                     }
                 } catch (Exception e) {
                     e.printStackTrace();
@@ -494,15 +498,17 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
                 Log.d(TAG, "createAllAndroidIconToLinux md5 : " + md5 + ",path: " + path + ",packageName: " + packageName + ",appName: " + appName);
                 File file = new File(path);
                 if (!file.exists() && !path.contains(" ")) {
-                    drawableToPng(context, icon, path);
+                    drawableToWatermarkPng(context, icon, path);
                 }
 
-                String filePath =  PATH_ID_DESKTOP + md5+"_fde.png";
+                String filePath = rootPath + md5 + "_fde.png";
                 File fa = new File(filePath);
                 if(!fa.exists()){
                     ApplicationInfo applicationInfo = packageManager.getApplicationInfo(md5, 0);
                     Drawable ic  = applicationInfo.loadIcon(packageManager);
                     drawableToPng(context,md5,ic);
+                } else if ("".equals(SPUtils.getUserInfo(context, md5))) {
+                    SPUtils.putUserInfo(context, md5, filePath);
                 }
             } catch (Exception e) {
                 e.printStackTrace();
@@ -511,18 +517,24 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
     }
 
     public static Bitmap pngToBitmap(Context context, String packageName) {
-    String path = SPUtils.getUserInfo(context,packageName);
-    try {
-        return BitmapFactory.decodeFile(path);
-    } catch (Exception e) {
-        Log.e(TAG, "pngToBitmap: " + e.toString());
-        e.printStackTrace();
-    }
-    return null;
+        String path = SPUtils.getUserInfo(context,packageName);
+        try {
+            if(TextUtils.isEmpty(path)){
+                path = getIconPath()+packageName+"_fde.png";
+            }
+            return BitmapFactory.decodeFile(path);
+        } catch (Exception e) {
+            Log.e(TAG, "pngToBitmap: " + e.toString());
+            e.printStackTrace();
+        }
+        return null;
 }
 
+
+    /**
+     * draw android desktop png
+     */
     public static void drawableToPng(Context context,String packageName, Drawable drawable) {
-        Log.w(TAG,"drawableToPng packageName： "+packageName);
         Bitmap bitmapT = Bitmap.createBitmap(drawable.getIntrinsicWidth(),
                 drawable.getIntrinsicHeight(), drawable.getOpacity() != PixelFormat.OPAQUE ? Bitmap.Config.ARGB_8888 : Bitmap.Config.RGB_565);
 
@@ -546,7 +558,7 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
                 }else if(drawable instanceof PaintDrawable){
                 }else if(drawable instanceof AnimationDrawable){
                 }else{
-                    Log.w(TAG,"drawableToPng drawable is other "+packageName);
+                    Log.w(TAG,"drawableToPng drawable is other 2 "+packageName);
                 }
             } 
         }
@@ -573,34 +585,16 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
         }
     }
 
-    /**
-     * bitmap to round corner bitmap
+     /**
+     * draw linux desktop png
      */
-    public static Bitmap getRoundedCornerBitmap(Bitmap bitmap, float roundPx) {
-        Bitmap output = Bitmap.createBitmap(bitmap.getWidth(), bitmap.getHeight(), Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(output);
-
-        final Paint paint = new Paint();
-        final Rect rect = new Rect(0, 0, bitmap.getWidth(), bitmap.getHeight());
-        final RectF rectF = new RectF(rect);
-
-        paint.setAntiAlias(true);
-        
-        canvas.drawRoundRect(rectF, roundPx, roundPx, paint);
-
-        paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
-        
-        canvas.drawBitmap(bitmap, rect, rect, paint);
-
-        return output;
-    }
-
-    public static void drawableToPng(Context context, Drawable drawable, String filePath) {
+    public static void drawableToWatermarkPng(Context context, Drawable drawable, String filePath) {
         Bitmap bitmapT = Bitmap.createBitmap(drawable.getIntrinsicWidth(),
                 drawable.getIntrinsicHeight(), drawable.getOpacity() != PixelFormat.OPAQUE ? Bitmap.Config.ARGB_8888 : Bitmap.Config.RGB_565);
 
         Bitmap bitmap;
         int size = 200 ;
+
         if (drawable instanceof AdaptiveIconDrawable) {
             AdaptiveIconDrawable adaptiveIconDrawable = (AdaptiveIconDrawable) drawable;
             bitmapT = adaptiveIconToBitmap(adaptiveIconDrawable);
@@ -616,6 +610,12 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
                 Bitmap b2 = vectorToBitmap(context, R.mipmap.bg_android);
                 bitmapT = scaleBitmap(bitmapT, size, size);
                 bitmapT = getRoundedCornerBitmap(bitmapT,16);
+                b2 = scaleBitmap(b2, size, size);
+                bitmap = overlayBitmaps(bitmapT,b2);
+            }else if(drawable instanceof VectorDrawable){
+                bitmapT = vectorDrawableToBitmap(drawable);
+                bitmapT = getRoundedCornerBitmap(bitmapT,16);
+                Bitmap b2 = vectorToBitmap(context, R.mipmap.bg_android);
                 b2 = scaleBitmap(b2, size, size);
                 bitmap = overlayBitmaps(bitmapT,b2);
             } else {
@@ -648,6 +648,52 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
 
     }
 
+    /**
+     * bitmap to round corner bitmap
+     */
+    public static Bitmap getRoundedCornerBitmap(Bitmap bitmap, float roundPx) {
+        Bitmap output = Bitmap.createBitmap(bitmap.getWidth(), bitmap.getHeight(), Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(output);
+
+        final Paint paint = new Paint();
+        final Rect rect = new Rect(0, 0, bitmap.getWidth(), bitmap.getHeight());
+        final RectF rectF = new RectF(rect);
+
+        paint.setAntiAlias(true);
+        
+        canvas.drawRoundRect(rectF, roundPx, roundPx, paint);
+
+        paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
+        
+        canvas.drawBitmap(bitmap, rect, rect, paint);
+
+        return output;
+    }
+
+    /**
+     * Returns a square bitmap of the given size containing the source scaled to fit while preserving
+     * its original width/height aspect ratio (any leftover space is transparent). Used to show
+     * document image/video thumbnails at their real proportions inside the uniform square icon box.
+     */
+    public static Bitmap fitToSquare(Bitmap source, int size) {
+        if (source == null || size <= 0) {
+            return null;
+        }
+        Bitmap result = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(result);
+        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        float scale = Math.min(size / (float) source.getWidth(), size / (float) source.getHeight());
+        float width = source.getWidth() * scale;
+        float height = source.getHeight() * scale;
+        float left = (size - width) / 2f;
+        float top = (size - height) / 2f;
+        RectF dst = new RectF(left, top, left + width, top + height);
+        canvas.drawBitmap(source, null, dst, paint);
+        return result;
+    }
+
+   
+
     private static List<ApplicationInfo> getAllApp(Context context) {
         LauncherApps launcherApps = (LauncherApps) context.getSystemService(Context.LAUNCHER_APPS_SERVICE);
         UserManager userManager = (UserManager) context.getSystemService(Context.USER_SERVICE);
@@ -675,11 +721,11 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
     public static void createLinuxDesktopFile(Context context , String title ,String packageName){
         createDesktopDir(PATH_ID_DESKTOP);
         String documentId = getAllDesktopPath();
-        if(isOpenAppFusion() == false){
+        if(!isOpenAppFusion()){
             documentId = getAllDocumentPath()+".temp/";
         }
         try{    
-            Log.i(TAG,"createLinuxDesktopFile title:  "+title + ",packageName: "+packageName);
+            Log.i(TAG,"createLinuxDesktopFile title:  "+title + ",packageName: "+packageName + ",documentId "+documentId);
 
             String pathDesktop = documentId+""+ packageName+"_fde.desktop";
             String picPath = getIconPath()+packageName+".png" ;
@@ -687,7 +733,6 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
             String path = SPUtils.getUserInfo(context,packageName);
             if("".equals(path)){
                 SPUtils.putUserInfo(context,packageName, getIconPath()+packageName+"_fde.png");
-                EventBus.getDefault().post(new MessageEvent(RELOAD_APP, packageName));
             }   
             if(file.exists()){
                 Log.i(TAG,"pathDesktop is exists :  "+pathDesktop + ",picPath "+picPath);
@@ -715,9 +760,29 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
                 "Icon="+linuxPic
             );
 
-            // 写入.desktop文件
-            Files.write(desktopFilePath, lines, StandardOpenOption.CREATE);
-            file.setExecutable(true);
+            // Write to a staging file outside the Desktop directory, mark it executable, and
+            // atomically rename it into place so DocumentsUI never observes a 0-byte .desktop
+            // file and triggers a premature sync that deletes a newly dropped workspace item.
+            String stagingDirPath = getHideHomePath();
+            createDesktopDir(stagingDirPath);
+            createDesktopDir(documentId);
+            File tmpFile = new File(stagingDirPath, "." + packageName + "_fde.desktop.tmp");
+            try {
+                Files.write(tmpFile.toPath(), lines, StandardOpenOption.CREATE,
+                        StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+                tmpFile.setExecutable(true);
+                try {
+                    Files.move(tmpFile.toPath(), desktopFilePath,
+                            StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(tmpFile.toPath(), desktopFilePath,
+                            StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                if (tmpFile.exists()) {
+                    tmpFile.delete();
+                }
+            }
 
         }catch(Exception e){
             e.printStackTrace();
@@ -1215,16 +1280,39 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
         return mimeType;
     }
 
+    /**
+     * Resolves the actual on-disk file of a desktop item (ITEM_TYPE_DOCUMENT / desktop icon) by its
+     * display name. Tries the different desktop paths used across this fork so the same file can be
+     * found regardless of where DocumentsUI keeps it.
+     */
+    public static File resolveDesktopFile(String fileName) {
+        if (fileName == null || fileName.isEmpty()) {
+            return null;
+        }
+        String[] dirs = new String[]{
+                getAllDesktopPath(),
+                getRootDesktopDir(),
+                PATH_ID_DESKTOP,
+        };
+        for (String dir : dirs) {
+            File f = new File(dir, fileName);
+            if (f.exists() && f.isFile()) {
+                return f;
+            }
+        }
+        return null;
+    }
+
     public static String getLinuxPrefixPath(){
         return "/volumes"+"/"+FileUtils.getLinuxUUID();
     }
 
     public static boolean isOpenAppFusion(){
-        String shareDesktopStr = getSystemProperty(FileUtils.FDE_APP_FUSION,FileUtils.OPEN_APP_FUSION);
+        String shareDesktopStr = getSystemProperty(FileUtils.FDE_APP_FUSION,"1");
         if(FileUtils.OPEN_APP_FUSION.equals(shareDesktopStr)){
-            return true ;
+            return false ;
         }
-        return false ;
+        return true ;
     }
 
     public static float getDpiScale(Context context) {

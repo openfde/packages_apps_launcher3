@@ -39,6 +39,8 @@ import com.android.launcher3.views.ScrimColors;
 import com.android.quickstep.fallback.RecentsStateUtilsKt;
 import com.android.quickstep.util.LayoutUtils;
 import com.android.quickstep.views.RecentsView;
+import com.android.quickstep.views.customrecents.CustomRecentsConfig;
+import com.android.quickstep.views.customrecents.CustomRecentsRootView;
 
 /**
  * Definition for overview state
@@ -117,6 +119,9 @@ public class OverviewState extends LauncherState {
 
     @Override
     public int getVisibleElements(LauncherUiState launcherUiState) {
+        if (CustomRecentsConfig.ENABLED) {
+            return 0;
+        }
         int elements = CLEAR_ALL_BUTTON | OVERVIEW_ACTIONS | ADD_DESK_BUTTON;
         boolean showFloatingSearch;
         DeviceProfile dp = launcherUiState.getDeviceProfileRef().getValue();
@@ -167,6 +172,11 @@ public class OverviewState extends LauncherState {
 
     @Override
     public ScrimColors getWorkspaceScrimColor(Launcher launcher) {
+        if (CustomRecentsConfig.ENABLED) {
+            return new ScrimColors(
+                    /* backgroundColor= */ Color.TRANSPARENT,
+                    /* foregroundColor= */ Color.TRANSPARENT);
+        }
         return new ScrimColors(
                 /* backgroundColor= */ Themes.getAttrColor(launcher, R.attr.overviewScrimColor),
                 /* foregroundColor= */ Color.TRANSPARENT);
@@ -174,6 +184,9 @@ public class OverviewState extends LauncherState {
 
     @Override
     public boolean displayOverviewTasksAsGrid(DeviceProfile deviceProfile) {
+        if (CustomRecentsConfig.ENABLED) {
+            return false;
+        }
         return deviceProfile.getDeviceProperties().isLargeScreen();
     }
 
@@ -210,6 +223,9 @@ public class OverviewState extends LauncherState {
 
     @Override
     protected float getDepthUnchecked(ActivityContext context) {
+        if (CustomRecentsConfig.ENABLED) {
+            return DepthController.DEPTH_0_PERCENT;
+        }
         // TODO(178661709): revert to always scaled
         return SystemProperties.getBoolean("ro.launcher.depth.overview", true)
                 ? DepthController.DEPTH_70_PERCENT
@@ -237,6 +253,13 @@ public class OverviewState extends LauncherState {
 
     @Override
     public void onBackInvoked(Launcher launcher) {
+        if (CustomRecentsConfig.ENABLED && launcher instanceof QuickstepLauncher) {
+            CustomRecentsRootView custom = ((QuickstepLauncher) launcher).getCustomRecentsRootView();
+            if (custom != null && custom.isOverviewOpen()) {
+                custom.commitAndExit();
+                return;
+            }
+        }
         RecentsStateUtilsKt.toRecentsState(this).onBackInvoked((QuickstepLauncher) launcher);
     }
 

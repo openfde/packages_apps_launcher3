@@ -15,7 +15,7 @@
         <cellSpec
             launcher:dimensionType="height"
             launcher:maxAvailableSize="9999dp">
-            <iconDrawablePadding launcher:fixedSize="4dp" />
+            <iconDrawablePadding launcher:fixedSize="0dp" />
             <iconSize launcher:fixedSize="@dimen/iconSize52dp" />
             <iconTextSize launcher:fixedSize="12sp" />
         </cellSpec>

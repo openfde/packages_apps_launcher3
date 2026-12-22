@@ -20,10 +20,14 @@ import android.animation.AnimatorSet
 import android.content.Context
 import android.graphics.PointF
 import android.graphics.Rect
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Trace
+import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import androidx.annotation.CallSuper
 import androidx.annotation.Px
 import androidx.compose.ui.platform.ComposeView
@@ -53,6 +57,7 @@ import com.android.launcher3.shortcuts.DeepShortcutView
 import com.android.launcher3.util.ShortcutUtil
 import com.android.launcher3.views.ActivityContext
 import com.android.launcher3.views.BaseDragLayer
+import java.util.WeakHashMap
 
 /**
  * Base popup container for shortcuts associated with the item {@code originalView}
@@ -162,8 +167,146 @@ open class PopupContainer<T : ActivityContext>(
                     }
                     systemShortcut.popupAction.invoke(activityContext, itemInfo, itemView)
                 }
+                setUpMenuRowHover(view)
             }
             show()
+        }
+    }
+
+    /** Resting backgrounds captured while a row is hovered, so the hover exit can restore them. */
+    private val hoverOriginalBackgrounds = WeakHashMap<View, Drawable>()
+
+    /**
+     * Returns the 8dp corner radii (in [GradientDrawable] order: top-left, top-right, bottom-right,
+     * bottom-left, x then y for each) for a row based on its position among its sibling shortcut
+     * rows: the topmost row keeps only its top corners rounded, the bottommost row keeps only its
+     * bottom corners rounded, and middle rows stay square. Rows outside a shortcut container (e.g.
+     * icon-only rows) are fully rounded.
+     */
+    private fun getRowCornerRadii(rowView: View, radius: Float): FloatArray {
+        val container = rowView.parent as? ViewGroup ?: return FloatArray(8) { radius }
+        val rows =
+            (0 until container.childCount)
+                .map { container.getChildAt(it) }
+                .filter { it.visibility == View.VISIBLE && it is DeepShortcutView }
+        val index = rows.indexOfFirst { it === rowView }
+        if (index < 0) {
+            return FloatArray(8) { radius }
+        }
+        return when {
+            rows.size == 1 -> FloatArray(8) { radius }
+            index == 0 -> floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+            index == rows.size - 1 -> floatArrayOf(0f, 0f, 0f, 0f, radius, radius, radius, radius)
+            else -> FloatArray(8) { 0f }
+        }
+    }
+
+    /**
+     * Applies a rounded, state driven background (@color/text_hover_selector) to a popup menu row
+     * and adds the mouse hover highlight. The background answers to hovered/pressed/focused states
+     * with the same hover color as the other desktop menus, and both that resting/selected
+     * background and the hover background respect the popup's 8dp corners: the topmost row keeps
+     * its top corners rounded, the bottommost row keeps its bottom corners rounded, and middle
+     * rows stay square.
+     */
+    protected fun setUpMenuRowHover(rowView: View) {
+        val radius =
+            TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                8f,
+                resources.displayMetrics,
+            )
+        val radiusArray = getRowCornerRadii(rowView, radius)
+        // Resting/selected background: state driven so pressed/focused highlight is rounded too.
+        rowView.context.getColorStateList(R.color.text_hover_selector)?.let { stateList ->
+            GradientDrawable().apply {
+                setColor(stateList)
+                setCornerRadii(radiusArray)
+                rowView.background = this
+            }
+        }
+        val hoverColor =
+            rowView.context
+                .getColorStateList(R.color.text_hover_selector)
+                ?.getColorForState(intArrayOf(android.R.attr.state_hovered), 0)
+                ?: 0
+        rowView.setOnHoverListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                    if (!hoverOriginalBackgrounds.containsKey(rowView)) {
+                        hoverOriginalBackgrounds[rowView] = rowView.background
+                    }
+                    rowView.background = GradientDrawable().apply {
+                        setColor(hoverColor)
+                        setCornerRadii(radiusArray)
+                    }
+                }
+                MotionEvent.ACTION_HOVER_EXIT -> {
+                    hoverOriginalBackgrounds.remove(rowView)?.let { rowView.background = it }
+                }
+                else -> {}
+            }
+            false
+        }
+    }
+
+    /**
+     * Applies the 8dp corner treatment to this popup (and its subclass PopupContainerWithArrow): the
+     * shortcut container backgrounds (@drawable/popup_background) are fully rounded on all four
+     * corners, while each menu row within them is rounded only at the popup extremes — the topmost
+     * row on its top corners and the bottommost row on its bottom corners — so the resting, hover
+     * and selected backgrounds all follow the same 8dp corners. It only affects this popup without
+     * touching the shared drawables/dimens used by OptionsPopupView (folder popup).
+     */
+    protected fun applyPopupCornerRadius() {
+        val radius =
+            TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                8f,
+                resources.displayMetrics,
+            )
+        val rootBackground = background
+        if (rootBackground is GradientDrawable) {
+            (rootBackground.mutate() as GradientDrawable).setCornerRadius(radius)
+        }
+        roundPopupViews(this, radius)
+        // Keep the arrow the same color as the popup body so it blends with the rounded corners
+        // (e.g. at the bottom-left corner where the arrow meets the popup), consistent with the
+        // desktop right-click menu (@drawable/bg_desktop_menu) used by popup_layout.
+        mArrowColor = context.getColor(R.color.popup_container_background)
+        updateArrowColor()
+    }
+
+    private fun roundPopupViews(view: View, radius: Float) {
+        if (view !is ViewGroup) return
+        if (view.tag == context.getString(R.string.popup_container_iterate_children)) {
+            // Shortcut container: match the desktop popup menu body color (@drawable/bg_desktop_menu,
+            // used by popup_layout) and round its whole surface, then position the rows inside it.
+            (view.background as? GradientDrawable)?.let {
+                (it.mutate() as GradientDrawable).apply {
+                    setColor(context.getColor(R.color.popup_container_background))
+                    setCornerRadius(radius)
+                }
+            }
+            for (i in 0 until view.childCount) {
+                val child = view.getChildAt(i)
+                if (child.visibility != View.VISIBLE) continue
+                if (child is DeepShortcutView) {
+                    setUpMenuRowHover(child)
+                } else if (child is ImageView) {
+                    // Icon-only shortcut: fully rounded resting/hover background.
+                    child.context.getColorStateList(R.color.text_hover_selector)?.let { stateList ->
+                        child.background = GradientDrawable().apply {
+                            setColor(stateList)
+                            setCornerRadius(radius)
+                        }
+                    }
+                }
+            }
+            return
+        }
+        for (i in 0 until view.childCount) {
+            roundPopupViews(view.getChildAt(i), radius)
         }
     }
 
@@ -252,10 +395,17 @@ open class PopupContainer<T : ActivityContext>(
     private fun positionAndShow(@Px maxHeightPx: Int) {
         orientAboutObject(maxHeightPx)
         assignMarginsAndBackgrounds(this)
+        applyPopupCornerRadius()
         if (shouldAddArrow()) {
             addArrow()
         }
         animateOpen()
+    }
+
+    @CallSuper
+    override fun show() {
+        super.show()
+        applyPopupCornerRadius()
     }
 
     @CallSuper

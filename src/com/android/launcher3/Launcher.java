@@ -116,11 +116,14 @@ import android.animation.Animator;
 import android.animation.AnimatorSet;
 import android.animation.ValueAnimator;
 import android.annotation.TargetApi;
+import android.app.AlertDialog;
 import android.appwidget.AppWidgetHostView;
 import android.appwidget.AppWidgetManager;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentCallbacks2;
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.SharedPreferences;
@@ -246,6 +249,7 @@ import com.android.launcher3.util.TouchController;
 import com.android.launcher3.util.TraceHelper;
 import com.android.launcher3.util.ViewEx;
 import com.android.launcher3.util.WallpaperThemeManager;
+import com.android.launcher3.views.ActivityContext;
 import com.android.launcher3.views.FloatingIconView;
 import com.android.launcher3.views.FloatingSurfaceView;
 import com.android.launcher3.views.OptionsPopupView;
@@ -286,7 +290,6 @@ import com.android.documentsui.IDocAidlInterface;
 import com.android.documentsui.IDataChangedCallback;
 import android.content.ServiceConnection;
 import android.os.IBinder;
-import android.content.ComponentName;
 import com.android.launcher3.util.FileUtils;
 import com.android.launcher3.util.DbUtils;
 import com.android.launcher3.util.NetUtils;
@@ -298,6 +301,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.Arrays;
 import android.graphics.Point;
 import android.app.Instrumentation;
@@ -308,9 +312,12 @@ import com.android.launcher3.model.data.MessageEvent;
 import android.content.ContentValues;
 import android.os.Looper;
 import android.net.Uri;
+import android.view.DragAndDropPermissions;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import androidx.core.content.ContextCompat;
 import androidx.core.app.ActivityCompat;
 import android.content.pm.PackageManager;
@@ -330,6 +337,8 @@ import android.view.ViewTreeObserver;
 import android.content.pm.ApplicationInfo;
 import android.graphics.drawable.Drawable;
 import android.database.ContentObserver;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
 /**
  * Default launcher application.
  */
@@ -436,9 +445,56 @@ public class Launcher extends StatefulActivity<LauncherState>
 
     private List<WorkspaceItemInfo> mNewShortcutItems = new ArrayList<>();
     private final Object mFdeInitLock = new Object();
+    // FDE fork: names claimed by an in-flight addDesktopFiles() pass. ModelWriter commits the
+    // inserted rows asynchronously, so when several refresh passes run back-to-back (the
+    // explicit refresh after a drop plus one IPC UPDATE_DESKTOP callback per file created
+    // while a folder is copied), a later pass can query the DB before an earlier pass's row
+    // is committed and insert the same entry a second time, showing two identical icons.
+    // Claiming the name synchronously closes that window; claims are released as soon as a
+    // pass sees the row in the DB again (or the file vanished from the desktop).
+    private final Set<String> mClaimedDesktopFiles = Collections.synchronizedSet(new HashSet<>());
     public static List<Map<String,Object>> listDeskTopLinux ;
     public static List<Map<String,Object>> listDeskTopAndroid;
     int countLinuxApp = 0;
+
+    private static final ConcurrentHashMap<String, Integer> sPendingDesktopAppCreates =
+            new ConcurrentHashMap<>();
+    private final ExecutorService mDesktopSyncExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mDesktopSyncHandler = new Handler(Looper.getMainLooper());
+    private final Runnable mRefreshLinuxAppsRunnable = () -> refreshLinuxApps(Launcher.this);
+
+    public static void markPendingDesktopAppCreate(String fileName) {
+        if (TextUtils.isEmpty(fileName)) {
+            return;
+        }
+        sPendingDesktopAppCreates.merge(fileName, 1, Integer::sum);
+    }
+
+    public static void unmarkPendingDesktopAppCreate(String fileName) {
+        if (TextUtils.isEmpty(fileName)) {
+            return;
+        }
+        sPendingDesktopAppCreates.compute(fileName, (k, v) -> (v == null || v <= 1) ? null : v - 1);
+    }
+
+    public static boolean isPendingDesktopAppCreate(String fileName) {
+        return !TextUtils.isEmpty(fileName) && sPendingDesktopAppCreates.containsKey(fileName);
+    }
+
+    private void flushModelExecutor() {
+        try {
+            com.android.launcher3.util.Executors.MODEL_EXECUTOR
+                    .submit(() -> null)
+                    .get(2, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            Log.w(TAG, "flushModelExecutor interrupted or timed out", e);
+        }
+    }
+
+    public void scheduleRefreshLinuxApps(long delayMs) {
+        mDesktopSyncHandler.removeCallbacks(mRefreshLinuxAppsRunnable);
+        mDesktopSyncHandler.postDelayed(mRefreshLinuxAppsRunnable, delayMs);
+    }
 
     // We only want to get the SharedPreferences once since it does an FS stat each time we get
     // it from the context.
@@ -493,7 +549,7 @@ public class Launcher extends StatefulActivity<LauncherState>
     @TargetApi(Build.VERSION_CODES.S)
     protected void onCreate(Bundle savedInstanceState) {
         FileUtils.setSystemProperty("launcher_time",System.currentTimeMillis()+"");
-        // EventBus.getDefault().register(this);
+        EventBus.getDefault().register(this);
 
 
         FileUtils.createDesktopDir(FileUtils.PATH_ID_DESKTOP);
@@ -533,6 +589,7 @@ public class Launcher extends StatefulActivity<LauncherState>
         mAppWidgetHolder.setAppWidgetRemovedCallback(
                 appWidgetId -> getWorkspace().removeWidget(appWidgetId));
 
+        DbUtils.deleteAllAndroidAppFromDatabase(getModel().getModelDbController());
         setupViews();
         updateDisallowBack();
 
@@ -1694,7 +1751,7 @@ public class Launcher extends StatefulActivity<LauncherState>
     public void onDestroy() {
         super.onDestroy();
         ACTIVITY_TRACKER.onContextDestroyed(this);
-        // EventBus.getDefault().unregister(this);
+        EventBus.getDefault().unregister(this);
         unbindService(serviceConnection);
         if (mNaturalScrollingChangedSafeCloseable != null) {
             mNaturalScrollingChangedSafeCloseable.close();
@@ -1715,6 +1772,8 @@ public class Launcher extends StatefulActivity<LauncherState>
         LauncherAppState.getIDP(this).removeOnChangeListener(this);
         mOverlayManager.onActivityDestroyed();
         PillColorProvider.getInstance(mWorkspace.getContext()).unregisterObserver();
+        mDesktopSyncHandler.removeCallbacks(mRefreshLinuxAppsRunnable);
+        mDesktopSyncExecutor.shutdownNow();
     }
 
     public LauncherAccessibilityDelegate getAccessibilityDelegate() {
@@ -2013,6 +2072,8 @@ public class Launcher extends StatefulActivity<LauncherState>
         int keyCode = event.getKeyCode();
         Log.d("KeyTest", "dispatchKeyEvent：" + keyCode);
         TestLogging.recordKeyEvent(TestProtocol.SEQUENCE_MAIN, "Key event", event);
+        // Track the current Ctrl/Shift state for desktop-style selection of home screen items.
+        mWorkspaceItemClickHandler.onKeyEvent(event);
         return (event.getKeyCode() == KeyEvent.KEYCODE_HOME) || tryHandleEscapeKey(event)
                     || super.dispatchKeyEvent(event);
     }
@@ -2049,6 +2110,9 @@ public class Launcher extends StatefulActivity<LauncherState>
                 break;
         }
         TestLogging.recordMotionEvent(TestProtocol.SEQUENCE_MAIN, "Touch event", ev);
+        // Forward the modifier keys (Ctrl/Shift) held during a mouse click so the home screen
+        // click handler can apply desktop-style selection behavior.
+        mWorkspaceItemClickHandler.onDispatchTouchEvent(ev);
         return super.dispatchTouchEvent(ev);
     }
 
@@ -2534,7 +2598,7 @@ public class Launcher extends StatefulActivity<LauncherState>
     public void showDefaultOptions(float x, float y) {
         Rect pos = new Rect();
         pos.offsetTo((int) x, (int) y);
-        pos.inset(-20, -20);
+        // pos.inset(-20, -20);
         PopupContainer.Companion.showForMenuItems(
                 this,
                 getRootView(),
@@ -2549,7 +2613,7 @@ public class Launcher extends StatefulActivity<LauncherState>
             newOptionsPopupWindow.dismiss();
         }   
         newOptionsPopupWindow.setElevation(6f); 
-        newOptionsPopupWindow.showAtLocation(mScrimView, Gravity.NO_GRAVITY, (int)x, (int)y);
+        newOptionsPopupWindow.showAtLocation(mScrimView, Gravity.NO_GRAVITY, (int)x, (int)y );
     }
 
     public void hidePopWindowList(){
@@ -2938,13 +3002,59 @@ public class Launcher extends StatefulActivity<LauncherState>
         // }
         // return Stream.of(APP_INFO, WIDGETS, INSTALL);
         
-        if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DIRECTORY || itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DOCUMENT){
-            return Stream.of(APP_OPEN, APP_COPY,APP_CUT,APP_RENAME,APP_REMOVE, WIDGETS, INSTALL);
-        }else if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_LINUX_APP || itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP ){
-            return Stream.of(APP_OPEN,APP_REMOVE);
+        Stream<SystemShortcut.Factory> shortcuts;
+        if( itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DOCUMENT){
+            shortcuts = Stream.of(APP_OPEN, APP_OPEN_TYPE,APP_COPY,APP_CUT,APP_RENAME,APP_REMOVE);
+        }else if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_DIRECTORY ){
+             shortcuts = Stream.of(APP_OPEN,APP_COPY,APP_CUT,APP_RENAME,APP_REMOVE);
+        }else if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP ){
+             shortcuts = Stream.of(APP_OPEN,APP_REMOVE);
+        }else if(itemInfo.itemType == LauncherSettings.Favorites.ITEM_TYPE_LINUX_APP  ){
+            shortcuts = Stream.of(APP_OPEN,APP_OPEN_TYPE,APP_REMOVE);
         }else{
-            return Stream.of(APP_OPEN, APP_REMOVE, WIDGETS, INSTALL);
+            shortcuts = Stream.of(APP_OPEN, APP_REMOVE, WIDGETS, INSTALL);
         }
+
+        // Desktop (FDE) launcher: when the right-clicked item belongs to a multi-selection, offer
+        // deleting the whole selected group at once.
+        if (isInMultiSelection(itemInfo)) {
+            // Snapshot the full multi-selection while the menu is being built. If the user now
+            // right-clicks an already selected icon, opening/dismissing the context menu collapses
+            // the live selection down to just that icon; the delete-selected action must remember
+            // the whole set that was actually selected or only the clicked file gets deleted.
+            final List<View> selectedAtMenuBuild =
+                    new ArrayList<>(getWorkspace().getSelectedWorkspaceViews());
+            // Replace the single-item "delete" entry with a count-aware "delete N items" entry so a
+            // box-selected group only ever offers deleting every selected icon (all treated as
+            // files) at once, instead of a plain "delete" that would silently remove just one file.
+            shortcuts = shortcuts.map(shortcutToReplace -> {
+                if (shortcutToReplace == APP_REMOVE) {
+                    return (SystemShortcut.Factory<ActivityContext>) (activity, i, originalView) ->
+                            new SystemShortcut.AppRemoveSelected(
+                                    activity, i, originalView, selectedAtMenuBuild);
+                }
+                return shortcutToReplace;
+            });
+        }
+        return shortcuts;
+    }
+
+    /**
+     * Returns true if the given item is part of a multi-item home screen selection (i.e. more than
+     * the clicked item is selected). Used to surface the "delete selected" shortcut when the user
+     * right-clicks an already selected icon.
+     */
+    private boolean isInMultiSelection(ItemInfo itemInfo) {
+        if (getWorkspace() == null) return false;
+        int selectedCount = 0;
+        boolean containsItem = false;
+        for (View view : getWorkspace().getSelectedWorkspaceViews()) {
+            selectedCount++;
+            if (view.getTag() instanceof ItemInfo info && info.id == itemInfo.id) {
+                containsItem = true;
+            }
+        }
+        return containsItem && selectedCount > 1;
     }
 
     /**
@@ -3153,36 +3263,49 @@ public class Launcher extends StatefulActivity<LauncherState>
                                     if(params == null || "".equals(params) ){
                                        //not refresh
                                     }else if(params.endsWith(".desktop")){
+                                        String deletedFileName = null;
                                         try{
                                             String[] arrFileName = params.split("###");
-                                            if("delete".equals(arrFileName[0])){
-                                                String fileName = Paths.get(arrFileName[1]).getFileName().toString();
-                                                Log.d(TAG, "delete c: arrFileName[1]: "+arrFileName[1] + ",fileName "+fileName);
-                                                if(fileName.endsWith("_fde.desktop")){
-                                                    // delete by fileName
-                                                    if(FileUtils.isOpenAppFusion()){
-                                                        DbUtils.deleteByFileNameFromDatabase(getModel().getModelDbController(),fileName);
-                                                    }else{
-                                                        try{
-                                                            String packageName = fileName.replaceAll("_fde.desktop", "");
-                                                            boolean isAppInstalled  = FileUtils.isAppInstalled(Launcher.this,packageName);
-                                                            if(!isAppInstalled){
-                                                                DbUtils.deleteByFileNameFromDatabase(getModel().getModelDbController(),fileName);
-                                                            }
-                                                        }catch(Exception e){
-                                                            e.printStackTrace();
-                                                        }
-                                                    }
-
-                                                }else{
-                                                    //delete by title
-                                                    DbUtils.deleteTitleFromDatabase(getModel().getModelDbController(),fileName); 
-                                                }
+                                            if(("delete".equalsIgnoreCase(arrFileName[0])
+                                                    || "DEL".equalsIgnoreCase(arrFileName[0]))
+                                                    && arrFileName.length > 1){
+                                                deletedFileName = Paths.get(arrFileName[1]).getFileName().toString();
+                                                Log.d(TAG, "delete c: arrFileName[1]: "+arrFileName[1] + ",fileName "+deletedFileName);
                                             }
                                         }catch(Exception e){
                                             e.printStackTrace();
                                         }
-                                        refreshLinuxApps(Launcher.this);
+                                        if (deletedFileName != null && !mDesktopSyncExecutor.isShutdown()) {
+                                            final String fileNameToDelete = deletedFileName;
+                                            mDesktopSyncExecutor.execute(() -> {
+                                                if (fileNameToDelete.endsWith("_fde.desktop")) {
+                                                    if (FileUtils.isOpenAppFusion()) {
+                                                        if (!isPendingDesktopAppCreate(fileNameToDelete)
+                                                                && !new File(FileUtils.getAllDesktopPath(), fileNameToDelete).exists()) {
+                                                            DbUtils.deleteByFileNameFromDatabaseSync(
+                                                                    getModel().getModelDbController(), fileNameToDelete);
+                                                        }
+                                                    } else {
+                                                        try {
+                                                            String packageName = fileNameToDelete.replaceAll("_fde.desktop", "");
+                                                            boolean isAppInstalled = FileUtils.isAppInstalled(Launcher.this, packageName);
+                                                            if (!isAppInstalled) {
+                                                                DbUtils.deleteByFileNameFromDatabaseSync(
+                                                                        getModel().getModelDbController(), fileNameToDelete);
+                                                            }
+                                                        } catch (Exception e) {
+                                                            e.printStackTrace();
+                                                        }
+                                                    }
+                                                } else {
+                                                    if (!new File(FileUtils.getAllDesktopPath(), fileNameToDelete).exists()) {
+                                                        DbUtils.deleteTitleFromDatabaseSync(
+                                                                getModel().getModelDbController(), fileNameToDelete);
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        scheduleRefreshLinuxApps(120);
                                     }else{
                                         refreshDesktopFiles(Launcher.this);
                                     }
@@ -3231,7 +3354,7 @@ public class Launcher extends StatefulActivity<LauncherState>
      *   - 重名时自动追加 _1/_2… 后缀，目录递归复制。
      * 全部完成后通知桌面刷新，保证粘贴结果立即可见。
      */
-    private void pasteFromClipboard(){
+    public void pasteFromClipboard(){
         try {
             ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             ClipData clip = null;
@@ -3505,6 +3628,18 @@ public class Launcher extends StatefulActivity<LauncherState>
     }
 
     private void copyRecursive(File src, File dst) throws IOException {
+        copyRecursive(src, dst, 0);
+    }
+
+    /**
+     * FDE fork: same as {@link #copyRecursive(File, File)} but with a depth guard so a
+     * symlink loop in the source tree cannot recurse forever.
+     */
+    private void copyRecursive(File src, File dst, int depth) throws IOException {
+        if (depth > MAX_COPY_DEPTH) {
+            Log.w(TAG, "copyRecursive: depth limit reached, skipping " + src);
+            return;
+        }
         if (src.isDirectory()) {
             if (!dst.exists() && !dst.mkdirs()) {
                 throw new IOException("Cannot create dir " + dst);
@@ -3512,7 +3647,7 @@ public class Launcher extends StatefulActivity<LauncherState>
             File[] children = src.listFiles();
             if (children != null) {
                 for (File child : children) {
-                    copyRecursive(child, new File(dst, child.getName()));
+                    copyRecursive(child, new File(dst, child.getName()), depth + 1);
                 }
             }
         } else {
@@ -3535,6 +3670,261 @@ public class Launcher extends StatefulActivity<LauncherState>
         file.delete();
     }
 
+    /**
+     * FDE fork: copies the files and folders referenced by the given content URIs (e.g. files
+     * dragged from DocumentsUI via a system-level drag & drop) into the desktop folder. This is
+     * a pure COPY: the source files/folders are never deleted. After the copies complete, the
+     * desktop is refreshed so the copied entries appear as ITEM_TYPE_DOCUMENT /
+     * ITEM_TYPE_DIRECTORY icons.
+     *
+     * <p>Works off the main thread; {@code permissions} (obtained from the drag event) are kept
+     * valid for the duration of the copy and released when done.
+     *
+     * @param uris list of content URIs whose bytes should be copied to the desktop.
+     * @param permissions drag-and-drop permissions covering {@code uris}, or null.
+     */
+    public void copyUrisToDesktop(List<Uri> uris, @Nullable DragAndDropPermissions permissions) {
+        copyUrisToDesktop(uris, permissions, null);
+    }
+
+    public void copyUrisToDesktop(
+            List<Uri> uris,
+            @Nullable DragAndDropPermissions permissions,
+            @Nullable int[] dropCell) {
+        if (uris == null || uris.isEmpty()) {
+            if (permissions != null) {
+                try { permissions.release(); } catch (Exception ignored) { }
+            }
+            return;
+        }
+        final List<Uri> copySrcs = new ArrayList<>(uris);
+        final int[] requestedDropCell = (dropCell == null) ? null : dropCell.clone();
+        new Thread(() -> {
+            try {
+                File desktopDir = new File(FileUtils.getAllDesktopPath());
+                if (!desktopDir.exists() && !desktopDir.mkdirs()) {
+                    Log.e(TAG, "copyUrisToDesktop: cannot create desktop dir " + desktopDir);
+                    return;
+                }
+                int copied = 0;
+                for (Uri uri : copySrcs) {
+                    try {
+                        String name = resolveStreamDisplayName(uri);
+                        if (name == null || name.isEmpty()) {
+                            Log.w(TAG, "copyUrisToDesktop: cannot resolve name for " + uri);
+                            continue;
+                        }
+                        File dst = pasteDestinationFor(desktopDir, new File(name));
+                        if (isUriDirectory(uri)) {
+                            // FDE fork: folders are copied recursively (see copyUriDirectory);
+                            // the source folder is left intact, just like plain files.
+                            copyUriDirectory(uri, dst);
+                        } else {
+                            copyUriStreamToFile(uri, dst);
+                        }
+                        Log.d(TAG, "copyUrisToDesktop " + uri + " -> " + dst);
+                        copied++;
+                    } catch (Exception e) {
+                        Log.e(TAG, "copyUrisToDesktop: failed for " + uri, e);
+                    }
+                }
+                Log.d(TAG, "copyUrisToDesktop: copied " + copied + "/" + copySrcs.size());
+                if (copied > 0) {
+                    runOnUiThread(() -> refreshDesktopFiles(Launcher.this, requestedDropCell));
+                }
+            } finally {
+                if (permissions != null) {
+                    try { permissions.release(); } catch (Exception ignored) { }
+                }
+            }
+        }, "desktop-drag-copy").start();
+    }
+
+    /**
+     * Resolves a display name for a content URI, preferring the provider's
+     * {@link android.provider.OpenableColumns#DISPLAY_NAME} and falling back to the last path
+     * segment of the URI (stripping any document-id prefix such as {@code primary:}).
+     */
+    private String resolveStreamDisplayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(
+                uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String name = cursor.getString(idx);
+                    if (name != null && !name.isEmpty()) {
+                        return name;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        String last = uri.getLastPathSegment();
+        if (last != null) {
+            int slash = last.lastIndexOf('/');
+            if (slash >= 0) {
+                last = last.substring(slash + 1);
+            }
+            int colon = last.indexOf(':');
+            if (colon >= 0 && colon < last.length() - 1) {
+                last = last.substring(colon + 1);
+            }
+            return last;
+        }
+        return "file_" + System.currentTimeMillis();
+    }
+
+    /**
+     * Streams the bytes of a content URI into the given file, using the drag-and-drop granted URI
+     * read permission (still valid within {@link #copyUrisToDesktop}).
+     */
+    private void copyUriStreamToFile(Uri uri, File dst) throws IOException {
+        try (InputStream in = getContentResolver().openInputStream(uri);
+             FileOutputStream out = new FileOutputStream(dst)) {
+            if (in == null) {
+                throw new IOException("null input stream for " + uri);
+            }
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+        }
+    }
+
+    /** FDE fork: guard against symlink loops when copying folder trees. */
+    private static final int MAX_COPY_DEPTH = 256;
+
+    /**
+     * FDE fork: whether the document referenced by {@code uri} is a directory. Prefers the
+     * provider's MIME type and falls back to probing the filesystem for providers that use
+     * plain file paths as document ids (e.g. the Linux volume provider).
+     */
+    private boolean isUriDirectory(Uri uri) {
+        if (DocumentsContract.isDocumentUri(this, uri)) {
+            try (Cursor cursor = getContentResolver().query(
+                    uri, new String[]{DocumentsContract.Document.COLUMN_MIME_TYPE},
+                    null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int idx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
+                    if (idx >= 0) {
+                        String mime = cursor.getString(idx);
+                        if (mime != null) {
+                            return DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        File file = resolveDocumentPath(uri);
+        return file != null && file.isDirectory();
+    }
+
+    /**
+     * FDE fork: maps a content document uri to a real filesystem path when the provider uses
+     * plain paths (Linux volume) or "volume:path" ids (external storage); null otherwise.
+     */
+    @Nullable
+    private File resolveDocumentPath(Uri uri) {
+        try {
+            if (!DocumentsContract.isDocumentUri(this, uri)) {
+                return null;
+            }
+            String docId = DocumentsContract.getDocumentId(uri);
+            if (docId.startsWith("/")) {
+                return new File(docId);
+            }
+            int colon = docId.indexOf(':');
+            if (colon > 0 && "primary".equals(docId.substring(0, colon))) {
+                File base = Environment.getExternalStorageDirectory();
+                if (base != null) {
+                    return new File(base, docId.substring(colon + 1));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * FDE fork: copies the folder tree behind a document uri into {@code dst} (a pure copy,
+     * the source folder is left intact). Prefers a direct filesystem copy when the provider
+     * maps document ids to real paths; falls back to walking the tree via DocumentsContract.
+     */
+    private void copyUriDirectory(Uri dirUri, File dst) throws IOException {
+        File src = resolveDocumentPath(dirUri);
+        if (copiesIntoItself(src, dst)) {
+            Log.w(TAG, "copyUriDirectory: skipping " + dirUri
+                    + " (would copy a folder into itself)");
+            return;
+        }
+        if (src != null && src.isDirectory()) {
+            copyRecursive(src, dst);
+            return;
+        }
+        copyDocumentTree(dirUri, dst, 0);
+    }
+
+    /**
+     * FDE fork: true if copying {@code src} into {@code dst} would make the source folder a
+     * parent of its own copy (dropping a folder onto the desktop that contains it).
+     */
+    private boolean copiesIntoItself(@Nullable File src, File dst) {
+        if (src == null) {
+            return false;
+        }
+        try {
+            File s = src.getCanonicalFile();
+            File d = dst.getCanonicalFile();
+            return d.equals(s) || d.getPath().startsWith(s.getPath() + File.separator);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /**
+     * FDE fork: DocumentsContract-based recursive folder copy for providers whose document
+     * ids are not real filesystem paths.
+     */
+    private void copyDocumentTree(Uri dirUri, File dstDir, int depth) throws IOException {
+        if (depth > MAX_COPY_DEPTH) {
+            Log.w(TAG, "copyDocumentTree: depth limit reached, skipping " + dirUri);
+            return;
+        }
+        if (!dstDir.exists() && !dstDir.mkdirs()) {
+            throw new IOException("Cannot create dir " + dstDir);
+        }
+        String authority = dirUri.getAuthority();
+        String parentDocId = DocumentsContract.getDocumentId(dirUri);
+        try (Cursor cursor = getContentResolver().query(
+                DocumentsContract.buildChildDocumentsUri(authority, parentDocId),
+                new String[]{
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                },
+                null, null, null)) {
+            if (cursor == null) {
+                throw new IOException("Cannot query children of " + dirUri);
+            }
+            while (cursor.moveToNext()) {
+                String childDocId = cursor.getString(0);
+                String childName = cursor.getString(1);
+                String childMime = cursor.getString(2);
+                if (childDocId == null || childName == null || childName.isEmpty()) {
+                    continue;
+                }
+                Uri childUri = DocumentsContract.buildDocumentUri(authority, childDocId);
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(childMime)) {
+                    copyDocumentTree(childUri, new File(dstDir, childName), depth + 1);
+                } else {
+                    copyUriStreamToFile(childUri, new File(dstDir, childName));
+                }
+            }
+        }
+    }
+
     public void gotoDocApp(String method,String title){
         new Thread(new Runnable() {
             @Override
@@ -3553,6 +3943,26 @@ public class Launcher extends StatefulActivity<LauncherState>
                 }
             }
         }).start();  
+    }
+
+    /**
+     * Deletes (moves to trash) a single desktop file synchronously.
+     *
+     * <p>Unlike {@link #gotoDocApp(String, String)} — which fires the IPC and returns immediately
+     * — this blocks until DocumentsUI has actually moved the file to the trash before returning.
+     * Batch deletion of multiple selected items uses this so that every file is really deleted:
+     * with the fire-and-forget variant, several simultaneous operations plus the immediate
+     * workspace rebuild only reliably let the very first file through, i.e. "multi-select delete
+     * removed just one file".
+     */
+    public void deleteDesktopFileSync(String path) {
+        try {
+            if (idocAidl != null) {
+                idocAidl.basicIpcMethon(FileUtils.DELETE_FILE, path);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "deleteDesktopFileSync failed: " + path, e);
+        }
     }
 
     public void openAppListPage(){
@@ -3643,33 +4053,127 @@ public class Launcher extends StatefulActivity<LauncherState>
         }
     }
 
-    public void selectOpenType(String name,String exec,String title){
-       // gotoDocApp(method,title);
+    public void selectOpenType(ItemInfo item){
+        String fileName = item.title != null ? item.title.toString() : null;
+        if (fileName == null || fileName.isEmpty()) {
+            return;
+        }
 
-        String fileName =  name+".desktop";
-        String path = "content://com.android.externalstorage.documents/document/primary:Desktop%2f" + fileName;
-        Uri uri = Uri.parse(path);
+        // 从 .desktop 文件解析出 name/exec(与 ITEM_TYPE_LINUX_APP 分支的做法一致)
+        String name = fileName;
+        String exec = "";
+        try {
+            Map<String,Object> map = FileUtils.getLinuxDesktopFileContent(fileName);
+            if (map != null) {
+                if (map.get("name") != null) {
+                    name = map.get("name").toString();
+                }
+                if (map.get("exec") != null) {
+                    exec = map.get("exec").toString();
+                }
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "selectOpenType: failed to parse " + fileName, e);
+        }
+
+        String path = FileUtils.PATH_ID_DESKTOP + fileName;
+        File file = new File(path);
+        Uri uri = FileProvider.getUriForFile(Launcher.this, ImageActionUtils.AUTHORITY, file);
+
+        // 根据文件扩展名动态获取 MIME 类型, 不写死;.desktop 没有标准注册类型时回退到 vnd.desktop
+        String mimeType = FileUtils.getMimeType(file);
+        if (mimeType == null || mimeType.isEmpty()) {
+            mimeType = "application/vnd.desktop";
+        }
+        Log.d(TAG, "selectOpenType: " + fileName + " -> mimeType " + mimeType);
+
         Intent shareIntent = new Intent(Intent.ACTION_VIEW);
-        shareIntent.setDataAndType(uri, "application/vnd.desktop");
+        shareIntent.setDataAndType(uri, mimeType);
         shareIntent.putExtra("fromOther", "Launcher");
         shareIntent.putExtra("vnc_activity_name", name);
         shareIntent.putExtra("App", name);
-        shareIntent.putExtra("openParams", name+"###"+exec+"###type###"+title);
+        shareIntent.putExtra("openParams", name+"###"+exec+"###type###"+fileName);
         shareIntent.putExtra("docTitle", fileName);
         shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
+
         int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_SINGLE_TOP;
         flags |= Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
         flags |= Intent.FLAG_ACTIVITY_NEW_TASK;
         shareIntent.setFlags(flags);
-        startActivity(shareIntent);
+
+        // 参考 DocumentsUI 的 openDocument 逻辑:
+        // 1. 先检查是否有应用能处理该 Intent, 没有则提示"未找到可打开的应用"
+        if (shareIntent.resolveActivity(getPackageManager()) == null) {
+            showNoApplicationFoundDialog();
+            return;
+        }
+        // 2. 强制走系统自带的 OpenWith 选择器(ResolverDialogHostActivity)
+        shareIntent.setComponent(
+                new ComponentName("android", "com.android.internal.app.ResolverDialogHostActivity"));
+        // 3. 使用新版 OpenWith 时, 即使只有一个可匹配的应用也弹出选择框
+        shareIntent.putExtra(Intent.EXTRA_AUTO_LAUNCH_SINGLE_CHOICE, false);
+        shareIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(shareIntent);
+        } catch (ActivityNotFoundException e) {
+            Log.e(TAG, "selectOpenType: no activity found for " + fileName, e);
+            showNoApplicationFoundDialog();
+        }
+    }
+
+    private void showNoApplicationFoundDialog() {
+        AlertDialog alertDialog = new AlertDialog.Builder(this, R.style.RoundedAlertDialog)
+                .setTitle(R.string.no_application_found_title)
+                .setMessage(R.string.no_application_found_message)
+                .setNegativeButton(R.string.desktop_cancel, null)
+                .setPositiveButton(R.string.desktop_ok, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialogInterface, int i) {
+                        dialogInterface.dismiss();
+                    }
+                }).create();
+        alertDialog.show();
     }
 
 
    public void refreshDesktopFiles(Context context){
-        ExecutorService executorService = Executors.newFixedThreadPool(1);
+        refreshDesktopFiles(context, null);
+   }
+
+   /**
+    * FDE fork: like {@link #refreshDesktopFiles(Context)}, but places the icon(s) for the
+    * most recently copied desktop file(s) at the given grid cell (where the file was dropped)
+    * instead of the first auto-computed free cell. {@code dropCell} is a workspace grid cell
+    * {x, y}; when null the default auto-placement is used.
+    */
+   public void refreshDesktopFiles(Context context, @Nullable int[] dropCell){
+        if (mDesktopSyncExecutor.isShutdown()) {
+            return;
+        }
+        final Point dropPoint =
+                (dropCell == null || dropCell.length < 2)
+                        ? null
+                        : new Point(dropCell[0], dropCell[1]);
         CompletableFuture<Integer> future = CompletableFuture.supplyAsync(() -> {
-            return addDesktopFiles(0,null);
-        }, executorService);
+            if (dropPoint == null) {
+                return addDesktopFiles(0, null);
+            }
+            // addDesktopFiles() walks desktop files oldest->newest and, for each newly added file,
+            // consumes the next Point from `listIdle` in order (starting at index 0). Prepending
+            // the drop cell therefore guarantees the first newly materialized file — the file the
+            // user just dragged onto the desktop — lands exactly where they let go of it; any
+            // extra dropped files then fill the following free cells.
+            List<Point> points = new ArrayList<>();
+            points.add(dropPoint);
+            List<Point> idle = FileUtils.getAllIdlePoints(context, getModel().getModelDbController());
+            if (idle != null) {
+                for (Point p : idle) {
+                    if (!p.equals(dropPoint)) {
+                        points.add(p);
+                    }
+                }
+            }
+            return addDesktopFiles(0, points);
+        }, mDesktopSyncExecutor);
 
         future.thenAccept(result -> {
             Log.d(TAG, "refreshDesktopFiles-result  "+result );
@@ -3677,29 +4181,53 @@ public class Launcher extends StatefulActivity<LauncherState>
                 // bindForceWorkspace();
             }
         });
-
-        executorService.shutdown();
     }
 
     public synchronized int addDesktopFiles(int pos,List<Point> listIdle){
         try{
+            if (pos == 0) {
+                flushModelExecutor();
+            }
             String documentId =  FileUtils.getAllDesktopPath();
             List<Map<String,Object>>  listTexts = DbUtils.queryDesktopTextFilesFromDatabase(getModel().getModelDbController());
-            if(listIdle == null){
-                listIdle = FileUtils.getAllIdlePoints(Launcher.this,getModel().getModelDbController());
-            }
-            // List<Map<String,Object>>  listDesktopFileOrDir = DbUtils.queryDesktopFileInDatabase(Launcher.this,f.getName());
+            boolean deletedAnyText = false;
             if(listTexts !=null){
                 // Log.d(TAG, "refreshDesktopFiles  size  "+listTexts.size() + ",listTexts: "+listTexts + ",pos : "+pos);
                 for(Map<String,Object> mp : listTexts){
                     String fName = mp.get("title").toString();
+                    // FDE fork: row is in the DB now, an earlier pass's insert committed —
+                    // release the claim taken for it (see mClaimedDesktopFiles).
+                    mClaimedDesktopFiles.remove(fName);
                     File f = new File(documentId + fName);
                     if(!f.exists()){
                         // Log.d(TAG, "refreshDesktopFiles file not exists fName  "+fName );
                         // mBgDataModel.removeItem(mContext, item);
-                         DbUtils.deleteTitleFromDatabase(getModel().getModelDbController(),fName);   
+                         DbUtils.deleteTitleFromDatabaseSync(getModel().getModelDbController(),fName);
+                         deletedAnyText = true;
                     }
                 }
+            }
+            if (deletedAnyText) {
+                listTexts = DbUtils.queryDesktopTextFilesFromDatabase(getModel().getModelDbController());
+                if (pos == 0) {
+                    Point preferred = (listIdle != null && !listIdle.isEmpty()) ? listIdle.get(0) : null;
+                    List<Point> refreshedIdle = FileUtils.getAllIdlePoints(Launcher.this, getModel().getModelDbController());
+                    if (preferred != null && refreshedIdle != null) {
+                        List<Point> merged = new ArrayList<>();
+                        merged.add(preferred);
+                        for (Point p : refreshedIdle) {
+                            if (!p.equals(preferred)) {
+                                merged.add(p);
+                            }
+                        }
+                        listIdle = merged;
+                    } else {
+                        listIdle = refreshedIdle;
+                    }
+                }
+            }
+            if(listIdle == null){
+                listIdle = FileUtils.getAllIdlePoints(Launcher.this,getModel().getModelDbController());
             }
 
             if(pos == 0){
@@ -3762,9 +4290,17 @@ public class Launcher extends StatefulActivity<LauncherState>
                     boolean found = false ;
                     if(listTexts != null){
                         found = listTexts.stream().anyMatch(item -> f.getName().equals(item.get("title").toString()));
-                    } 
-                    
-                    if(!found){
+                    }
+
+                    // FDE fork: `mClaimedDesktopFiles.add()` doubles as dedup for entries
+                    // claimed by a concurrent pass whose DB row is not committed yet — a plain
+                    // `found` check would miss them and insert the same icon a second time.
+                    if(!found && mClaimedDesktopFiles.add(f.getName())){
+                        if (listIdle == null || index >= listIdle.size()) {
+                            mClaimedDesktopFiles.remove(f.getName());
+                            Log.w(TAG, "addDesktopFiles: no idle cell left for " + f.getName());
+                            continue;
+                        }
                         // Log.d(TAG, "refreshDesktopFiles: listIcons is null "+files.length  +" ,fname: "+f.getName());
                         WorkspaceItemInfo info = new WorkspaceItemInfo();
                       //  Point point = FileUtils.findNextFreePoint(this);
@@ -3815,7 +4351,13 @@ public class Launcher extends StatefulActivity<LauncherState>
                     .values().stream().collect(Collectors.toList());
 
                 for(WorkspaceItemInfo shortcut : uniqueList){
-                    insertOrUpdateFavorites(shortcut);
+                    try {
+                        insertOrUpdateFavorites(shortcut);
+                    } catch (RuntimeException e) {
+                        // FDE fork: release the claim so a later refresh pass can retry.
+                        mClaimedDesktopFiles.remove(shortcut.getTitle());
+                        throw e;
+                    }
                 }
 
                 new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
@@ -3834,7 +4376,9 @@ public class Launcher extends StatefulActivity<LauncherState>
     }
 
     public void refreshLinuxApps(Context context){
-        ExecutorService executorService = Executors.newFixedThreadPool(1);
+        if (mDesktopSyncExecutor.isShutdown()) {
+            return;
+        }
         CompletableFuture<Integer> future = CompletableFuture.supplyAsync(() -> {
             if(FileUtils.isOpenAppFusion()){
                  try{
@@ -3861,7 +4405,7 @@ public class Launcher extends StatefulActivity<LauncherState>
                  addDesktopFiles(0,null);
             }
             return 0 ;
-        }, executorService);
+        }, mDesktopSyncExecutor);
 
         future.thenAccept(result -> {
             Log.d(TAG, "refreshLinuxApps result  "+result );
@@ -3869,29 +4413,51 @@ public class Launcher extends StatefulActivity<LauncherState>
                 // bindForceWorkspace();
             }
         });
-
-        executorService.shutdown();
     }
 
     public synchronized int addLinuxApps(){
         try{
-            mNewShortcutItems = new ArrayList<>();
-            List<Point> listIdle = FileUtils.getAllIdlePoints(Launcher.this,getModel().getModelDbController());
+            // Ensure pending ModelWriter DB writes (e.g. a freshly dropped icon or a previous
+            // batchInsert / removeItem) commit before we query SQLite and compute idle cells.
+            flushModelExecutor();
 
-            listDeskTopLinux = NetUtils.getLinuxDesktopApp();
+            mNewShortcutItems = new ArrayList<>();
+            List<Map<String,Object>> fetchedDesktopLinux = NetUtils.getLinuxDesktopApp();
+            if (fetchedDesktopLinux == null) {
+                Log.w(TAG, "addLinuxApps: failed to fetch desktop apps; skipping app sync");
+                addDesktopFiles(0, null);
+                return 0;
+            }
+            listDeskTopLinux = fetchedDesktopLinux;
+
             //所有桌面Linux应用,android应用
-            List<Map<String,Object>>  listApps = DbUtils.queryLinuxAndAndroidAppInDatabase(getModel().getModelDbController());
+            String desktopDir = FileUtils.getAllDesktopPath();
+            List<Map<String,Object>> listApps = DbUtils.queryLinuxAndAndroidAppInDatabase(getModel().getModelDbController());
+            boolean deletedAny = false;
             if(listApps !=null){
                 //if db exists but linux not  exists . delete db data.
                 for(Map<String,Object> mp : listApps){
                     String fName = mp.get("title").toString();
-                    boolean isExists = false;
-                    isExists = listDeskTopLinux.stream().anyMatch(item -> fName.equals(item.get("FileName").toString()));
+                    boolean isExists = listDeskTopLinux.stream().anyMatch(item -> fName.equals(item.get("FileName").toString()));
                     if(!isExists){
-                        DbUtils.deleteTitleFromDatabase(getModel().getModelDbController(),fName); 
+                        // Do not delete an item whose .desktop file is currently being created by
+                        // drag-and-drop or already exists on disk (e.g. raced with fde_ctrl scan).
+                        if (isPendingDesktopAppCreate(fName) || new File(desktopDir, fName).exists()) {
+                            Log.d(TAG, "addLinuxApps: preserving pending/existing desktop app " + fName);
+                            continue;
+                        }
+                        DbUtils.deleteTitleFromDatabaseSync(getModel().getModelDbController(), fName);
+                        deletedAny = true;
                     }
                 }
             }
+            if (deletedAny) {
+                listApps = DbUtils.queryLinuxAndAndroidAppInDatabase(getModel().getModelDbController());
+            }
+
+            // Compute idle cells strictly AFTER all synchronous stale-row deletions finish so
+            // freed cells are immediately reusable and never skipped due to an async delete race.
+            List<Point> listIdle = FileUtils.getAllIdlePoints(Launcher.this, getModel().getModelDbController());
 
             // int index = 1;//DbUtils.queryMaxIdFromDatabase(Launcher.this);
             countLinuxApp = 0 ;
@@ -3910,6 +4476,7 @@ public class Launcher extends StatefulActivity<LauncherState>
                     String IconPath = FileUtils.getLinuxPrefixPath() + mp.get("IconPath").toString();
                     String desc = execPath + "###"+IconPath ;
                     String packageName = getPackageName();
+                    String filePath = "";
                     
                     if(IsAndroidApp){
                         packageName = execPath.replaceAll("fde_launch ","");
@@ -3917,7 +4484,7 @@ public class Launcher extends StatefulActivity<LauncherState>
                             //1、Linux端拷贝的应用 title是带.desktop的
                             found = listApps.stream().anyMatch(item -> fileName.equals(StringUtils.ToString(item.get("title"))));
 
-                            String filePath =  FileUtils.PATH_ID_DESKTOP + packageName+"_fde.png";
+                            filePath =  FileUtils.getIconPath() + packageName+"_fde.png";
                             File file = new File(filePath);
                             if(!file.exists()){
                                 boolean isAppInstalled  = FileUtils.isAppInstalled(Launcher.this,packageName);
@@ -3928,17 +4495,7 @@ public class Launcher extends StatefulActivity<LauncherState>
                                     FileUtils.drawableToPng(this,packageName,icon);
                                 }
                             }
-
-                            // if(!found){
-                            //     //2、android端自己生成的title是应用名,则根据appWidgetProvider字段去匹配且itemType=0包名
-                            //     final String  fName = packageName;
-                            //     final String  fdeName = packageName+"_fde.desktop";
-                            //     Log.d(TAG, "refreshDesktopFiles-addLinuxApps: fileName "+fileName +",fName "+fName );
-                            //     //1、刚生成的_fde.desktop  ,从Linux拷贝出来的desktop文件
-                            //     found = listApps.stream().anyMatch(item ->  !fdeName.equals(StringUtils.ToString(item.get("title"))) && fName.equals(StringUtils.ToString(item.get("appWidgetProvider"))) && StringUtils.ToInt(item.get("itemType"),-1) == 0);
-                            // }
                         } 
-                        Log.d(TAG, "refreshDesktopFiles-addLinuxApps: fileName: "+fileName + ",found "+found +",packageName: "+packageName );
                     }else{
                         if(listApps != null){
                             found = listApps.stream().anyMatch(item -> fileName.equals(item.get("title").toString()));
@@ -3947,6 +4504,10 @@ public class Launcher extends StatefulActivity<LauncherState>
                     }
 
                     if(!found){
+                        if (listIdle == null || countLinuxApp >= listIdle.size()) {
+                            Log.w(TAG, "addLinuxApps: no idle cell left for " + fileName);
+                            continue;
+                        }
                         WorkspaceItemInfo info = new WorkspaceItemInfo();
                         //Point point = FileUtils.findNextFreePoint(this);
 
@@ -4018,6 +4579,51 @@ public class Launcher extends StatefulActivity<LauncherState>
             }
         }
         return mp ;
+    }
+
+    /**
+     * Ensures {@link #getDesktopMap(String)} can immediately resolve the display label of a
+     * newly created Android desktop shortcut before the next async desktop scan finishes.
+     */
+    public static void ensureDesktopAppEntry(String packageName, String appName) {
+        if (TextUtils.isEmpty(packageName)) {
+            return;
+        }
+        String label = TextUtils.isEmpty(appName) ? packageName : appName;
+        if (FileUtils.isOpenAppFusion()) {
+            String fileName = packageName + "_fde.desktop";
+            List<Map<String, Object>> current = listDeskTopLinux;
+            boolean exists = current != null && current.stream()
+                    .anyMatch(item -> fileName.equals(item.get("FileName")));
+            if (!exists) {
+                List<Map<String, Object>> updated = current != null
+                        ? new ArrayList<>(current) : new ArrayList<>();
+                Map<String, Object> entry = new HashMap<>();
+                entry.put("Type", "Application");
+                entry.put("Path", "fde_launch " + packageName);
+                entry.put("IconPath", FileUtils.getLinuxHomeDir()
+                        + "/.local/share/icons/" + packageName + ".png");
+                entry.put("Name", label);
+                entry.put("ZhName", label);
+                entry.put("IsAndroidApp", "true");
+                entry.put("FileName", fileName);
+                updated.add(entry);
+                listDeskTopLinux = updated;
+            }
+        } else {
+            List<Map<String, Object>> current = listDeskTopAndroid;
+            boolean exists = current != null && current.stream()
+                    .anyMatch(item -> packageName.equals(String.valueOf(item.get("packageName"))));
+            if (!exists) {
+                List<Map<String, Object>> updated = current != null
+                        ? new ArrayList<>(current) : new ArrayList<>();
+                Map<String, Object> entry = new HashMap<>();
+                entry.put("Name", label);
+                entry.put("packageName", packageName);
+                updated.add(entry);
+                listDeskTopAndroid = updated;
+            }
+        }
     }
 
 
@@ -4144,12 +4750,7 @@ public class Launcher extends StatefulActivity<LauncherState>
         // }else if("requestFocus".equals(method)){
         //     mOverviewPanel.requestFocus();
         }else if(FileUtils.RELOAD_APP.equals(method)){
-            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                   refreshLinuxApps(Launcher.this);
-                }
-            }, ON_ACTIVITY_RESULT_ANIMATION_DELAY * 6);
+            scheduleRefreshLinuxApps(150);
         }else if(FileUtils.REFRESH_APP.equals(method)){
             refresh();
         }else if(FileUtils.INSERT_APP.equals(method)){

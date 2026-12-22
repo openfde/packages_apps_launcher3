@@ -103,6 +103,7 @@ public class DatabaseHelper extends SQLiteOpenHelper implements
         mMaxItemId.set(1);
 
         addTableToDb(db, getDefaultUserSerial(), false /* optional */);
+        ensureUniqueTitleConstraint(db);
 
         // Fresh and clean launcher DB.
         mMaxItemId.set(initializeMaxItemId(db));
@@ -122,6 +123,13 @@ public class DatabaseHelper extends SQLiteOpenHelper implements
             handleOneTimeDataUpgrade(db);
         }
         DbDowngradeHelper.updateSchemaFile(schemaFile, SCHEMA_VERSION, mContext);
+
+        // Ensure that the unique title constraint exists on pre-existing databases as well
+        // (neither onCreate nor onUpgrade gets called for them). This is a no-op if the
+        // index is already present.
+        if (!db.isReadOnly()) {
+            ensureUniqueTitleConstraint(db);
+        }
     }
 
     /**
@@ -303,6 +311,42 @@ public class DatabaseHelper extends SQLiteOpenHelper implements
     }
 
     /**
+     * Ensures that the favorites table only stores one item per non-empty title, by creating
+     * a unique index on the title column. If the index does not exist yet, any existing
+     * duplicate titles are deduped first (the item with the smallest id is kept for each
+     * title). Items without a title (null or empty) are not affected.
+     * <p>
+     * This method is idempotent and safe to call multiple times (e.g. every time the DB
+     * is opened).
+     */
+    public static void ensureUniqueTitleConstraint(SQLiteDatabase db) {
+        // Fast path: the index already exists, so titles are unique.
+        try (Cursor c = db.query("sqlite_master", new String[]{"name"},
+                "type='index' AND name=?", new String[]{Favorites.TITLE_UNIQUE_INDEX},
+                null, null, null)) {
+            if (c.moveToFirst()) {
+                return;
+            }
+        }
+
+        try (SQLiteTransaction t = new SQLiteTransaction(db)) {
+            // Keep only the first item per non-empty title so that the unique index can be
+            // created.
+            db.execSQL("DELETE FROM " + Favorites.TABLE_NAME + " WHERE " + Favorites.TITLE
+                    + " IS NOT NULL AND " + Favorites.TITLE + " != '' AND " + BaseColumns._ID
+                    + " NOT IN (SELECT MIN(" + BaseColumns._ID + ") FROM " + Favorites.TABLE_NAME
+                    + " WHERE " + Favorites.TITLE + " IS NOT NULL AND " + Favorites.TITLE
+                    + " != '' GROUP BY " + Favorites.TITLE + ");");
+            Favorites.createUniqueTitleIndex(db, Favorites.TABLE_NAME);
+            t.commit();
+            Log.d(TAG, "Created unique title constraint on favorites table");
+        } catch (SQLException ex) {
+            // The constraint is additive; keep the old data if it cannot be created.
+            Log.e(TAG, "Failed to create unique title constraint on favorites table", ex);
+        }
+    }
+
+    /**
      * Removes widgets which are registered to the Launcher's host, but are not present
      * in our model.
      */
@@ -467,8 +511,24 @@ public class DatabaseHelper extends SQLiteOpenHelper implements
             throw new RuntimeException("Error: attempting to add item without specifying an id");
         }
 
+        // Only one item can be saved per non-empty title. If an item with the same title
+        // already exists in the database, skip this insert.
+        String title = values.getAsString(Favorites.TITLE);
+        if (title != null && !title.isEmpty() && titleExistsInDb(db, title)) {
+            Log.w(TAG, "Skipping insert, an item with the same title already exists: " + title);
+            return -1;
+        }
+
         updateMaxId(values.getAsInteger(Favorites._ID));
         return (int) db.insert(Favorites.TABLE_NAME, null, values);
+    }
+
+    /** Returns true if an item with the given non-empty title already exists in the db. */
+    private static boolean titleExistsInDb(SQLiteDatabase db, String title) {
+        try (Cursor c = db.query(Favorites.TABLE_NAME, new String[]{BaseColumns._ID},
+                Favorites.TITLE + " = ?", new String[]{title}, null, null, null, "1")) {
+            return c.moveToFirst();
+        }
     }
 
     /** Updates the max ID counter to include the provided id */

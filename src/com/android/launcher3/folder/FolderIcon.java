@@ -16,6 +16,7 @@
 
 package com.android.launcher3.folder;
 
+import static com.android.launcher3.UtilitiesKt.drawWorkspaceItemHoverHighlight;
 import static com.android.launcher3.UtilitiesKt.drawWorkspaceItemSelectionHighlight;
 import static com.android.launcher3.folder.ClippedFolderIconLayoutRule.ICON_OVERLAP_FACTOR;
 import static com.android.launcher3.folder.ClippedFolderIconLayoutRule.MAX_NUM_ITEMS_IN_PREVIEW;
@@ -264,8 +265,9 @@ public class FolderIcon extends FrameLayout implements FloatingIconViewCompanion
     }
 
     /**
-     * Returns the bounds, relative to this view, of the folder icon and its label. Used to draw the
-     * selection highlight tightly around the item, instead of around the whole (cell sized) view.
+     * Returns the bounds, relative to this view, of the folder icon and the folder name below it.
+     * The width stays at the (uniform) folder-icon width, independent of the name length, so the
+     * highlight never overlaps a neighbor; the height covers the icon and the name below it.
      */
     public RectF getSelectionHighlightBounds() {
         Rect iconBounds = new Rect();
@@ -277,8 +279,6 @@ public class FolderIcon extends FrameLayout implements FloatingIconViewCompanion
         }
         RectF bounds = new RectF(iconBounds);
         if (mFolderName != null) {
-            bounds.left = Math.min(bounds.left, mFolderName.getLeft());
-            bounds.right = Math.max(bounds.right, mFolderName.getRight());
             bounds.bottom = Math.max(bounds.bottom, mFolderName.getBottom());
         }
         return bounds;
@@ -631,10 +631,14 @@ public class FolderIcon extends FrameLayout implements FloatingIconViewCompanion
 
     @Override
     protected void dispatchDraw(Canvas canvas) {
-        // Draw selection highlight before super.dispatchDraw() so that it appears behind the title
-        // text.
-        if (isSelected()) {
+        // Draw selection/focus highlight before super.dispatchDraw() so that it appears behind the
+        // title text. The Tab-key focus uses the same highlight as the mouse selection. While just
+        // hovered (and not selected/focused), draw the hover highlight in its own color instead, and
+        // the icon no longer grows on hover.
+        if (isSelected() || isFocused()) {
             drawWorkspaceItemSelectionHighlight(canvas, this);
+        } else if (isHovered()) {
+            drawWorkspaceItemHoverHighlight(canvas, this);
         }
         super.dispatchDraw(canvas);
 
@@ -841,7 +845,9 @@ public class FolderIcon extends FrameLayout implements FloatingIconViewCompanion
     @Override
     public void onHoverChanged(boolean hovered) {
         super.onHoverChanged(hovered);
-        mBackground.setHovered(hovered);
+        // The folder icon no longer grows while the pointer is over it; the hover highlight is
+        // drawn in dispatchDraw instead. Nothing else to do here besides a redraw.
+        invalidate();
     }
 
     @NonNull

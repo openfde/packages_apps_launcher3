@@ -104,6 +104,11 @@ internal constructor(
                 getSerialNumberForUser(Process.myUserHandle()),
                 true, /* optional */
             )
+            // Recreate the unique title index on the newly created table
+            Favorites.createUniqueTitleIndex(
+                databaseHelper.writableDatabase,
+                Favorites.TABLE_NAME,
+            )
         }
         databaseHelper.initIds()
         return databaseHelper

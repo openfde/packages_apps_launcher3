@@ -26,9 +26,13 @@ import com.android.internal.graphics.drawable.BackgroundBlurDrawable;
 import android.annotation.TargetApi
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
+import android.util.Log;
 
 class NewOptionsPopupWindow(contentView: View, width: Int, height: Int,val launcher : Launcher) : PopupWindow(contentView, width, height,true) {
     var popupChildWindow: OptionsChildPopupWindow? = null
+
+    var popupX = 0;
+    var popupY = 0;
     
     init {
         initView();
@@ -105,10 +109,10 @@ class NewOptionsPopupWindow(contentView: View, width: Int, height: Int,val launc
         contentView.findViewById<TextView>(R.id.text_refresh)?.setOnHoverListener { v :View, event: MotionEvent ->
             when (event.action) {
                 MotionEvent.ACTION_HOVER_ENTER -> {
-                    true
+                    false
                 }
                 MotionEvent.ACTION_HOVER_EXIT -> {
-                    true
+                    false
                 }
                 else -> false
             }
@@ -123,12 +127,11 @@ class NewOptionsPopupWindow(contentView: View, width: Int, height: Int,val launc
                 MotionEvent.ACTION_HOVER_ENTER -> {
                     // 鼠标悬停进入
                     showPopupWindow(R.array.theme_options,v)
-                    true
+                    false
                 }
                 MotionEvent.ACTION_HOVER_EXIT -> {
                     // 鼠标悬停离开
-                   
-                    true
+                    false
                 }
                 else -> false
             }
@@ -143,14 +146,14 @@ class NewOptionsPopupWindow(contentView: View, width: Int, height: Int,val launc
                 MotionEvent.ACTION_HOVER_ENTER -> {
                     // 鼠标悬停进入
                     showPopupWindow(R.array.file_options,v)
-                    true
+                    false
                 }
                 MotionEvent.ACTION_HOVER_EXIT -> {
                     // 鼠标悬停离开
                     // if (popupChildWindow != null && popupChildWindow!!.isShowing) {
                     //     popupChildWindow!!.dismiss()
                     // }
-                    true
+                    false
                 }
                 else -> false
             }
@@ -164,14 +167,14 @@ class NewOptionsPopupWindow(contentView: View, width: Int, height: Int,val launc
                 MotionEvent.ACTION_HOVER_ENTER -> {
                     // 鼠标悬停进入
                     showPopupWindow(R.array.sort_options,v)
-                    true
+                    false
                 }
                 MotionEvent.ACTION_HOVER_EXIT -> {
                     // 鼠标悬停离开
                     // if (popupChildWindow != null && popupChildWindow!!.isShowing) {
                     //     popupChildWindow!!.dismiss()
                     // }
-                    true
+                    false
                 }
                 else -> false
             }
@@ -206,9 +209,10 @@ class NewOptionsPopupWindow(contentView: View, width: Int, height: Int,val launc
     }
 
     fun showPopupWindow(redId :Int,v :View){
-        if (popupChildWindow != null && popupChildWindow!!.isShowing) {
-            popupChildWindow!!.dismiss()
+        if (popupChildWindow?.isShowing == true) {
+            popupChildWindow?.dismiss()
         }
+
         popupChildWindow = OptionsChildPopupWindow(
             LayoutInflater.from(launcher).inflate(R.layout.popup_child_layout, null),
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -217,12 +221,47 @@ class NewOptionsPopupWindow(contentView: View, width: Int, height: Int,val launc
             this,
             launcher
         )
-        // popupChildWindow.setWindowLayoutType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
 
-        if (v != null && !launcher.isDestroyed && !launcher.isFinishing) {
-            popupChildWindow?.elevation = 6f;
-            val scale = FileUtils.getDpiScale(launcher);
-            popupChildWindow?.showAsDropDown(v, (164*scale).toInt(), -30, Gravity.NO_GRAVITY)
+        if (!launcher.isDestroyed && !launcher.isFinishing) {
+            popupChildWindow?.elevation = 6f
+
+            val scale = FileUtils.getDpiScale(launcher)
+            val screenHeight = launcher.resources.displayMetrics.heightPixels
+            val screenwidth = launcher.resources.displayMetrics.widthPixels
+
+            // 获取 Popup 内容 View
+            val contentView = popupChildWindow?.contentView
+
+            // 测量 Popup 高度
+            contentView?.measure(
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+
+            val popupHeight = contentView?.measuredHeight ?: 0
+            val popupWidth = contentView?.measuredWidth ?: 0
+            var x = 0;
+            if(popupX < screenwidth - popupWidth){
+                x = (v.x + 164 * scale).toInt()
+            }else{
+                x = (v.x - 164 * scale).toInt()
+            }
+
+            
+            var y = v.y.toInt() 
+
+            Log.d(
+                "NewOptionsPopupWindow",
+                "showPopupWindow x=$x, v.x=${v.x}, v.y=${v.y}, " + ",contentView ${contentView?.x},contentView ${contentView?.y},  " +
+                        "popupHeight=$popupHeight, screenHeight=$screenHeight , popupWidth=$popupWidth, v.height=${v.height} "
+            )
+
+            popupChildWindow?.showAtLocation(
+                v,
+                Gravity.NO_GRAVITY,
+                x,
+                y
+            )
         }
     }
 
@@ -277,7 +316,38 @@ class NewOptionsPopupWindow(contentView: View, width: Int, height: Int,val launc
     override fun showAtLocation(parent: View?, gravity: Int, x: Int, y: Int) {
         // 每次显示时都重新判断剪贴板，刷新粘贴按钮颜色
         updatePasteButton(null)
-        super.showAtLocation(parent, gravity, x, y)
+
+        parent?.let {
+            it.post {
+                val location = IntArray(2)
+                it.getLocationOnScreen(location)
+
+                val screenHeight = it.resources.displayMetrics.heightPixels
+                val popupHeight = contentView.measuredHeight
+                val popupWidth = contentView.measuredWidth
+
+                // parent 底部距离屏幕底部的空间
+                val spaceBelow = screenHeight - (location[1] + it.height)
+                popupX = x
+                popupY = y
+                Log.d("NewOptionsPopupWindow","showAtLocation screenHeight "+screenHeight + ",popupHeight "+popupHeight + ",popupWidth "+popupWidth + ",spaceBelow "+spaceBelow + ",x "+x+ ",y "+y + ",parent height "+it.height);
+
+                if (y > (screenHeight - popupHeight)) {
+                //if (spaceBelow < popupHeight) {
+                    // 空间不足，向上显示
+                    val newY = y - popupHeight - it.height
+                    super.showAtLocation(
+                        it,
+                        gravity,
+                        x,
+                        newY
+                    )
+                } else {
+                    // 正常向下显示
+                    super.showAtLocation(it, gravity, x, y - 20)
+                }
+            }
+        } ?: super.showAtLocation(parent, gravity, x, y)
     
     }
 

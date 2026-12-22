@@ -194,6 +194,20 @@ public class LauncherSettings {
         public static final String TMP_TABLE = "favorites_tmp";
 
         /**
+         * Unique index on the {@link #TITLE} column. The index expression maps null/empty
+         * titles to NULL, and since SQLite treats NULL values as distinct in unique indexes,
+         * only items with a non-empty title are constrained.
+         */
+        public static final String TITLE_UNIQUE_INDEX = "idx_favorites_title";
+
+        /**
+         * The indexed expression used by {@link #TITLE_UNIQUE_INDEX}: non-empty titles are
+         * indexed as-is, null/empty titles are indexed as NULL (not constrained).
+         */
+        public static final String TITLE_UNIQUE_EXPRESSION = "CASE WHEN " + TITLE
+                + " IS NOT NULL AND " + TITLE + " != '' THEN " + TITLE + " ELSE NULL END";
+
+        /**
          * The container holding the favorite
          * <P>Type: INTEGER</P>
          */
@@ -347,6 +361,17 @@ public class LauncherSettings {
                 String tableName) {
             db.execSQL("CREATE TABLE " + (optional ? " IF NOT EXISTS " : "") + tableName + " ("
                     + getJoinedColumnsToTypes(myProfileId) + ");");
+        }
+
+        /**
+         * Creates a unique index on the title column so that at most one item can be saved
+         * per non-empty title. Items without a title (null or empty) are not affected.
+         * <p>
+         * This is a no-op if the index already exists.
+         */
+        public static void createUniqueTitleIndex(SQLiteDatabase db, String tableName) {
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS " + TITLE_UNIQUE_INDEX + " ON "
+                    + tableName + " (" + TITLE_UNIQUE_EXPRESSION + ");");
         }
 
         // LinkedHashMap maintains Order of Insertion

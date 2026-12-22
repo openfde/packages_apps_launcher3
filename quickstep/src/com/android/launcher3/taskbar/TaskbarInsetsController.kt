@@ -117,6 +117,9 @@ class TaskbarInsetsController(val context: TaskbarActivityContext) : LoggableTas
 
     fun onTaskbarOrBubblebarWindowHeightOrInsetsChanged() =
         traceSection("$TAG.onTaskbarOrBubblebarWindowHeightOrInsetsChanged") {
+            if (context.isPluginMode) {
+                return@traceSection
+            }
             val taskbarStashController = controllers.taskbarStashController
             val tappableHeight = taskbarStashController.tappableHeightToReportToApps
             // We only report tappableElement height for unstashed, persistent taskbar,

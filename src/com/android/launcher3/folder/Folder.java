@@ -19,7 +19,6 @@ package com.android.launcher3.folder;
 import static android.text.TextUtils.isEmpty;
 
 import static com.android.launcher3.Flags.blurOnMoreSurfaces;
-import static com.android.launcher3.Flags.enableWorkspaceSelection;
 import static com.android.launcher3.LauncherAnimUtils.SPRING_LOADED_EXIT_DELAY;
 import static com.android.launcher3.LauncherState.EDIT_MODE;
 import static com.android.launcher3.LauncherState.NORMAL;
@@ -301,9 +300,7 @@ public class Folder extends AbstractFloatingView implements ClipPathView, DragSo
                 ResourcesCompat.getDrawable(getResources(),
                         R.drawable.round_rect_folder, getContext().getTheme()));
         mBackground.setCallback(this);
-        mBoxSelectionHelper = enableWorkspaceSelection()
-                ? new BoxSelectionHelper(mActivityContext, this)
-                : null;
+        mBoxSelectionHelper = new BoxSelectionHelper(mActivityContext, this);
         mCustomEventsTouchHandler = new CustomEventsTouchHandler(this, (event) -> {
             if (mBoxSelectionHelper != null && mBoxSelectionHelper.onTouchEvent(event)) {
                 return true;

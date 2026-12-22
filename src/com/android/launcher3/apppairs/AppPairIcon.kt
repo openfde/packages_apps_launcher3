@@ -15,13 +15,11 @@
  */
 package com.android.launcher3.apppairs
 
-import android.animation.ObjectAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.graphics.RectF
 import android.util.AttributeSet
-import android.util.FloatProperty
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.ViewGroup
@@ -32,6 +30,7 @@ import com.android.launcher3.Launcher
 import com.android.launcher3.LauncherAppState.Companion.getInstance
 import com.android.launcher3.R
 import com.android.launcher3.Reorderable
+import com.android.launcher3.UtilitiesKt.drawWorkspaceItemHoverHighlight
 import com.android.launcher3.UtilitiesKt.drawWorkspaceItemSelectionHighlight
 import com.android.launcher3.anim.AnimatedFloat
 import com.android.launcher3.dragndrop.DraggableView
@@ -50,7 +49,6 @@ import com.android.launcher3.views.ActivityContext
 import java.util.function.Predicate
 import kotlin.math.ceil
 import kotlin.math.max
-import kotlin.math.min
 
 /**
  * A [android.widget.FrameLayout] used to represent an app pair icon on the workspace. <br></br> The
@@ -194,17 +192,22 @@ class AppPairIcon :
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        // Draw selection highlight before super.dispatchDraw() so that it appears behind the title
-        // text.
-        if (isSelected) {
+        // Draw selection/focus highlight before super.dispatchDraw() so that it appears behind the
+        // title text. The Tab-key focus uses the same highlight as the mouse selection. While just
+        // hovered (and not selected/focused), draw the hover highlight in its own color instead, and
+        // the icon no longer grows on hover.
+        if (isSelected || isFocused) {
             drawWorkspaceItemSelectionHighlight(canvas, this)
+        } else if (isHovered) {
+            drawWorkspaceItemHoverHighlight(canvas, this)
         }
         super.dispatchDraw(canvas)
     }
 
     /**
-     * Bounds, relative to this view, of the app pair graphic and its label. Used to draw the
-     * selection highlight tightly around the item, instead of around the whole (cell sized) view.
+     * Bounds, relative to this view, of the app pair graphic plus the title below it. The width
+     * stays at the graphic width, independent of the title length, so the highlight never overlaps
+     * a neighbor; the height covers the graphic and the title below it.
      */
     val selectionHighlightBounds: RectF
         get() {
@@ -215,8 +218,6 @@ class AppPairIcon :
                     iconDrawableArea.right.toFloat(),
                     iconDrawableArea.bottom.toFloat(),
                 )
-            bounds.left = min(bounds.left, titleTextView.left.toFloat())
-            bounds.right = max(bounds.right, titleTextView.right.toFloat())
             bounds.bottom = max(bounds.bottom, titleTextView.bottom.toFloat())
             return bounds
         }
@@ -241,13 +242,9 @@ class AppPairIcon :
 
     override fun onHoverChanged(hovered: Boolean) {
         super.onHoverChanged(hovered)
-        ObjectAnimator.ofFloat(
-                this,
-                HOVER_SCALE_PROPERTY,
-                if (hovered) HOVER_SCALE_MAX else HOVER_SCALE_DEFAULT,
-            )
-            .setDuration(HOVER_SCALE_DURATION.toLong())
-            .start()
+        // The app pair icon no longer grows while the pointer is over it; the hover highlight is
+        // drawn in dispatchDraw instead. Nothing else to do here besides a redraw.
+        invalidate()
     }
 
     override fun getPoppableType(): PoppableType {
@@ -273,27 +270,6 @@ class AppPairIcon :
 
     companion object {
         private const val TAG = "AppPairIcon"
-
-        // The duration of the scaling animation on hover enter/exit.
-        private const val HOVER_SCALE_DURATION = 150
-
-        // The default scale of the icon when not hovered.
-        private const val HOVER_SCALE_DEFAULT = 1f
-
-        // The max scale of the icon when hovered.
-        private const val HOVER_SCALE_MAX = 1.1f
-
-        // Animates the scale of the icon background on hover.
-        private val HOVER_SCALE_PROPERTY: FloatProperty<AppPairIcon> =
-            object : FloatProperty<AppPairIcon>("hoverScale") {
-                override fun setValue(view: AppPairIcon, scale: Float) {
-                    view.iconDrawableArea.setHoverScale(scale)
-                }
-
-                override fun get(view: AppPairIcon): Float {
-                    return view.iconDrawableArea.getHoverScale()
-                }
-            }
 
         /** Builds an AppPairIcon to be added to the Launcher. */
         @JvmStatic

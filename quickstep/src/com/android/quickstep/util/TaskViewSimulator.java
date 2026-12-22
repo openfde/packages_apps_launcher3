@@ -89,6 +89,7 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
 
     private final Matrix mMatrix = new Matrix();
     private final Matrix mMatrixTmp = new Matrix();
+    private final float[] mTmpMatrixValues = new float[9];
 
     // Thumbnail view properties
     private final Rect mThumbnailPosition = new Rect();
@@ -510,6 +511,16 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
             mTempRectF.set(0, 0, taskWidth, taskHeight);
             mInversePositionMatrix.mapRect(mTempRectF);
             mTempRectF.roundOut(mTmpCropRect);
+        }
+
+        // Guard against degenerate zero-scale matrices (e.g. the first unlaid-out frame of a
+        // Recents transition), which cause SurfaceFlinger to reject the transform as invalid
+        // and hide the task leash for 1 frame.
+        mMatrix.getValues(mTmpMatrixValues);
+        float det = mTmpMatrixValues[Matrix.MSCALE_X] * mTmpMatrixValues[Matrix.MSCALE_Y]
+                - mTmpMatrixValues[Matrix.MSKEW_X] * mTmpMatrixValues[Matrix.MSKEW_Y];
+        if (Math.abs(det) < 1e-6f) {
+            return;
         }
 
         params.setProgress(1f - fullScreenProgress);

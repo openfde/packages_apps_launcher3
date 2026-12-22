@@ -25,15 +25,23 @@ import android.view.KeyEvent;
 import android.view.KeyboardShortcutGroup;
 import android.view.KeyboardShortcutInfo;
 import android.view.Menu;
+import android.view.View;
+
+import androidx.annotation.Nullable;
 
 import com.android.launcher3.AbstractFloatingView;
 import com.android.launcher3.Launcher;
+import com.android.launcher3.LauncherSettings;
 import com.android.launcher3.LauncherState;
 import com.android.launcher3.R;
 import com.android.launcher3.Utilities;
+import com.android.launcher3.UtilitiesKt;
 import com.android.launcher3.accessibility.BaseAccessibilityDelegate;
+import com.android.launcher3.model.data.ItemInfo;
+import com.android.launcher3.popup.SystemShortcut;
 import com.android.launcher3.popup.WorkspaceLongPressOptions;
 import com.android.launcher3.testing.shared.TestProtocol;
+import com.android.launcher3.touch.ItemClickHandler;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -82,11 +90,39 @@ public class KeyboardShortcutsDelegate {
         if (event.hasModifiers(KeyEvent.META_CTRL_ON)) {
             switch (keyCode) {
                 case KeyEvent.KEYCODE_A:
+                    // Select all home screen items (desktop style, like DocumentsUI select-all).
                     if (mLauncher.isInState(NORMAL)) {
-                        // mLauncher.getStateManager().goToState(ALL_APPS);
+                        selectAllWorkspaceItems();
                         return true;
                     }
                     break;
+                case KeyEvent.KEYCODE_C:
+                    // Copy the selected/focused file to the clipboard.
+                    if (mLauncher.isInState(NORMAL)) {
+                        copySelected();
+                        return true;
+                    }
+                    break;
+                case KeyEvent.KEYCODE_X:
+                    // Cut the selected/focused file to the clipboard.
+                    if (mLauncher.isInState(NORMAL)) {
+                        cutSelected();
+                        return true;
+                    }
+                    break;
+                case KeyEvent.KEYCODE_V:
+                    // Paste the clipboard content into the desktop.
+                    return pasteToDesktop();
+                case KeyEvent.KEYCODE_ENTER:
+                    // Ctrl+Enter renames the selected/focused file, like DocumentsUI.
+                    if (mLauncher.isInState(NORMAL)) {
+                        renameSelected();
+                        return true;
+                    }
+                    break;
+                case KeyEvent.KEYCODE_R:
+                    // Refresh the desktop file list, like DocumentsUI ctrl+r.
+                    return refreshDesktop();
                 case KeyEvent.KEYCODE_W:
                     if (mLauncher.isInState(NORMAL)) {
                         WorkspaceLongPressOptions.openWidgetPicker(mLauncher.asContext());
@@ -133,7 +169,146 @@ public class KeyboardShortcutsDelegate {
                 return true;
             }
         }
+
+        // Desktop-style file shortcuts, kept consistent with DocumentsUI (FilesActivity and its
+        // ActivityInputHandler).
+        if (keyCode == KeyEvent.KEYCODE_F2 && event.hasNoModifiers()) {
+            // F2 on a focused/selected item opens the rename dialog, like DocumentsUI.
+            if (mLauncher.isInState(NORMAL)) {
+                renameSelected();
+                return true;
+            }
+        } else if (keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
+            // The physical Delete key deletes the selection.
+            return deleteSelected();
+        } else if (keyCode == KeyEvent.KEYCODE_DEL) {
+            // Backspace only deletes with Alt held (as DocumentsUI does), so that typing inside
+            // a text field is never intercepted. Return null so the event can fall through to the
+            // focused view (e.g. an EditText) when Alt is not pressed.
+            if (event.hasModifiers(KeyEvent.META_ALT_ON)) {
+                return deleteSelected();
+            }
+            return null;
+        }
         return null;
+    }
+
+    /* ======================= Desktop (FDE) file shortcuts ======================= */
+
+    /**
+     * Returns the home screen view that single-item shortcuts (copy/cut/rename) should operate
+     * on: the first view of the current selection, or the currently focused home screen item.
+     */
+    @Nullable
+    private View getPrimaryItemView() {
+        if (mLauncher.getWorkspace() != null) {
+            for (View view : mLauncher.getWorkspace().getSelectedWorkspaceViews()) {
+                if (isHomeScreenItem(view)) {
+                    return view;
+                }
+            }
+        }
+        View focused = mLauncher.getCurrentFocus();
+        return isHomeScreenItem(focused) ? focused : null;
+    }
+
+    /**
+     * Returns every home screen view the keyboard shortcuts should operate on: the current
+     * selection, or just the focused home screen item when nothing is selected. Used by the
+     * Delete shortcut so a box/multi-selection deletes every selected file.
+     */
+    private List<View> getTargetViews() {
+        List<View> views = new ArrayList<>();
+        if (mLauncher.getWorkspace() != null) {
+            for (View view : mLauncher.getWorkspace().getSelectedWorkspaceViews()) {
+                if (isHomeScreenItem(view)) {
+                    views.add(view);
+                }
+            }
+        }
+        if (views.isEmpty()) {
+            View focused = mLauncher.getCurrentFocus();
+            if (isHomeScreenItem(focused)) {
+                views.add(focused);
+            }
+        }
+        return views;
+    }
+
+    private static boolean isHomeScreenItem(@Nullable View view) {
+        return view != null && UtilitiesKt.isHomeScreenItemView(view);
+    }
+
+    /**
+     * Returns true for items that are actual files/folders on the desktop (same set the right-click
+     * menu offers copy/cut/rename for), so shortcuts never run file operations on app icons.
+     */
+    private static boolean isFileItem(ItemInfo info) {
+        return info.itemType == LauncherSettings.Favorites.ITEM_TYPE_DIRECTORY
+                || info.itemType == LauncherSettings.Favorites.ITEM_TYPE_DOCUMENT;
+    }
+
+    private void selectAllWorkspaceItems() {
+        if (mLauncher.getWorkspace() != null) {
+            mLauncher.getActivityComponent().getWorkspaceSelectionManager().selectAll();
+        }
+    }
+
+    private void copySelected() {
+        View view = getPrimaryItemView();
+        if (view != null && view.getTag() instanceof ItemInfo info && isFileItem(info)) {
+            ItemClickHandler.copyFiletoClipboard(mLauncher, info);
+        }
+    }
+
+    private void cutSelected() {
+        View view = getPrimaryItemView();
+        if (view != null && view.getTag() instanceof ItemInfo info && isFileItem(info)) {
+            ItemClickHandler.cutFiletoClipboard(mLauncher, info);
+        }
+    }
+
+    private void renameSelected() {
+        View view = getPrimaryItemView();
+        if (view != null && view.getTag() instanceof ItemInfo info && isFileItem(info)) {
+            ItemClickHandler.renameFiletoClipboard(mLauncher, info);
+        }
+    }
+
+    private Boolean pasteToDesktop() {
+        if (mLauncher.isInState(NORMAL)) {
+            mLauncher.pasteFromClipboard();
+            return true;
+        }
+        return null;
+    }
+
+    private Boolean refreshDesktop() {
+        if (mLauncher.isInState(NORMAL)) {
+            mLauncher.refreshDesktopFiles(mLauncher);
+            return true;
+        }
+        return null;
+    }
+
+    /**
+     * Deletes every selected home screen file (or the focused one), reusing the same
+     * confirmation + batch deletion flow as the right-click "delete selected" menu entry.
+     *
+     * @return true when the delete flow was triggered (the key event is consumed), null otherwise.
+     */
+    private Boolean deleteSelected() {
+        if (!mLauncher.isInState(NORMAL) || mLauncher.getWorkspace() == null) {
+            return null;
+        }
+        List<View> views = getTargetViews();
+        if (views.isEmpty()) {
+            // Nothing selected/focused to delete; consume the key so it does not bubble to other
+            // components (e.g. the recent-apps handler).
+            return true;
+        }
+        SystemShortcut.deleteSelectedItems(mLauncher, views.get(0), views);
+        return true;
     }
 
     /**
