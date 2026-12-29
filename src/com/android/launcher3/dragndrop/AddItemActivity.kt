@@ -74,7 +74,7 @@ open class AddItemActivity :
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
+        finish();
         pinItemRequest =
             PinRequestHelper.getPinItemRequest(intent)
                 ?: run {
