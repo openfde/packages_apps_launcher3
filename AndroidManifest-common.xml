@@ -105,7 +105,7 @@
 
         <meta-data android:name="android.nfc.disable_beam_default"
                        android:value="true" />
-
+<!-- 
         <activity android:name="com.android.launcher3.dragndrop.AddItemActivity"
             android:theme="@style/AddItemActivityTheme"
             android:excludeFromRecents="true"
@@ -115,7 +115,7 @@
                 <action android:name="android.content.pm.action.CONFIRM_PIN_SHORTCUT" />
                 <action android:name="android.content.pm.action.CONFIRM_PIN_APPWIDGET" />
             </intent-filter>
-        </activity>
+        </activity> -->
 
         <!--
         The settings provider contains Home's data, like the workspace favorites. The permissions

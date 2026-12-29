@@ -246,7 +246,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-        <activity
+        <!-- <activity
             android:name="com.android.launcher3.QuickstepAddItemActivity"
             android:autoRemoveFromRecents="true"
             android:excludeFromRecents="true"
@@ -256,7 +256,7 @@
                 <action android:name="android.content.pm.action.CONFIRM_PIN_SHORTCUT" />
                 <action android:name="android.content.pm.action.CONFIRM_PIN_APPWIDGET" />
             </intent-filter>
-        </activity>
+        </activity> -->
 
         <uses-library
             android:name="androidx.window.extensions"
@@ -329,7 +329,7 @@
             android:name="android.nfc.disable_beam_default"
             android:value="true" />
 
-        <activity
+        <!-- <activity
             android:name="com.android.launcher3.dragndrop.AddItemActivity"
             android:autoRemoveFromRecents="true"
             android:excludeFromRecents="true"
@@ -339,7 +339,7 @@
                 <action android:name="android.content.pm.action.CONFIRM_PIN_SHORTCUT" />
                 <action android:name="android.content.pm.action.CONFIRM_PIN_APPWIDGET" />
             </intent-filter>
-        </activity>
+        </activity> -->
         <!--
         The settings provider contains Home's data, like the workspace favorites. The permissions
         should be changed to what is defined above. The authorities should also be changed to

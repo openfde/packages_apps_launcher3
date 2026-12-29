@@ -34,7 +34,7 @@ open class QuickstepAddItemActivity : AddItemActivity(), WidgetPickerProgressHan
         blurRadius = resources.getDimensionPixelSize(R.dimen.max_depth_blur_radius_enhanced)
 
         super.onCreate(savedInstanceState)
-
+        finish();
         if (isBlurEnabled) {
             val lp: WindowManager.LayoutParams? = window?.attributes
             lp?.dimAmount = 0.0f
