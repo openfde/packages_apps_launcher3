@@ -88,6 +88,7 @@ import android.graphics.drawable.AnimationDrawable;
 
 import android.content.pm.LauncherActivityInfo;
 import android.content.pm.LauncherApps;
+import android.os.Process;
 import android.os.UserHandle;
 import android.os.UserManager;
 import com.android.launcher3.R;
@@ -153,11 +154,11 @@ public class FileUtils {
 
     public static final String OP_CREATE_ANDROID_ICON = "OP_CREATE_ANDROID_ICON";
 
-    public static final String FDE_APP_FUSION = "fde.app_fusion";
+    public static final String FDE_APP_FUSION = "vendor.sys.app_fusion";
 
     public static final String OPEN_APP_FUSION = "0";
 
-    public static final String FDE_INIT_DONE = "persist.fde.init.done";
+    public static final String FDE_INIT_DONE = "persist.vendor.sys.init_done";
     
 
 public static String getRootDir(){
@@ -390,9 +391,29 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
 
     public static String getLinuxHomeDir(){
         try {
-             String propertyValue = SystemProperties.get("openfde.host_data_path");
-             int len = findNthSlashIndex(propertyValue,3);
-             return  propertyValue.substring(0,len);
+            String uuid = getLinuxUUID();
+            if (uuid != null && !uuid.isEmpty()) {
+                File homeRoot = new File("/volumes/" + uuid + "/home");
+                File[] entries = homeRoot.listFiles();
+                if (entries != null) {
+                    for (File entry : entries) {
+                        if (entry.isDirectory()) {
+                            return "/home/" + entry.getName();
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        try {
+             String propertyValue = SystemProperties.get("vendor.sys.user_home");
+             if (propertyValue != null && !propertyValue.isEmpty()) {
+                 int len = findNthSlashIndex(propertyValue,3);
+                 if (len > 0) {
+                     return propertyValue.substring(0,len);
+                 }
+             }
         } catch (Exception e) {
           e.printStackTrace();
         }
@@ -530,6 +551,139 @@ public static synchronized Point getMaxPoint(ModelDbController dbController){
         return null;
 }
 
+
+    /**
+     * Loads the Android app's real launcher icon at high density and renders it into the shared
+     * 192px desktop icon grid. Cached by package + update time so app updates refresh it.
+     */
+    public static Bitmap getDesktopAndroidIcon(Context context, String packageName,
+            UserHandle user) {
+        if (TextUtils.isEmpty(packageName)) {
+            return null;
+        }
+        long updateTime = 0L;
+        try {
+            updateTime = context.getPackageManager().getPackageInfo(packageName, 0).lastUpdateTime;
+        } catch (Throwable ignored) {
+        }
+        String cacheKey = "desktop:android:" + packageName + "@" + updateTime
+                + "@" + (user != null ? user.hashCode() : 0);
+        Bitmap cached = DesktopIconNormalizer.getCached(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+        Drawable source = null;
+        try {
+            LauncherApps launcherApps = (LauncherApps) context.getSystemService(
+                    Context.LAUNCHER_APPS_SERVICE);
+            if (launcherApps != null) {
+                UserHandle handle = user != null ? user : Process.myUserHandle();
+                List<LauncherActivityInfo> activities =
+                        launcherApps.getActivityList(packageName, handle);
+                if (activities != null) {
+                    for (LauncherActivityInfo activity : activities) {
+                        if (activity != null) {
+                            source = activity.getIcon(480);
+                            if (source != null) {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "load Android icon failed: " + packageName, t);
+        }
+        if (source == null) {
+            try {
+                source = context.getPackageManager().getApplicationIcon(packageName);
+            } catch (Throwable t) {
+                Log.w(TAG, "load package icon failed: " + packageName, t);
+            }
+        }
+        if (source == null) {
+            Bitmap legacy = pngToBitmap(context, packageName);
+            if (legacy != null) {
+                BitmapDrawable drawable = new BitmapDrawable(context.getResources(), legacy);
+                return DesktopIconNormalizer.normalize(
+                        context, drawable, cacheKey + ":legacy", true);
+            }
+            return null;
+        }
+        return DesktopIconNormalizer.normalize(context, source, cacheKey, true);
+    }
+
+    /**
+     * Loads a Linux desktop icon (SVG rendered at vector resolution, or full-resolution PNG)
+     * into the shared 192px desktop icon grid, optionally overlaying the platform badge.
+     */
+    public static Bitmap getDesktopLinuxIcon(Context context, String iconPath, int badgeResId) {
+        if (TextUtils.isEmpty(iconPath)) {
+            return null;
+        }
+        File iconFile = new File(iconPath);
+        long lastModified = iconFile.exists() ? iconFile.lastModified() : 0L;
+        String cacheKey = "desktop:linux:" + iconPath + "@" + lastModified;
+        String resultKey = badgeResId != 0 ? cacheKey + ":badge" + badgeResId : cacheKey;
+        Bitmap cached = DesktopIconNormalizer.getCached(resultKey);
+        if (cached != null) {
+            return cached;
+        }
+        Drawable source = null;
+        try {
+            if (iconFile.exists()) {
+                if (iconPath.toLowerCase(Locale.ROOT).contains(".svg")) {
+                    FileInputStream inputStream = null;
+                    try {
+                        inputStream = new FileInputStream(iconFile);
+                        SVG svg = SVG.getFromInputStream(inputStream);
+                        if (svg != null) {
+                            Picture picture = svg.renderToPicture(
+                                    DesktopIconNormalizer.CANONICAL_SIZE,
+                                    DesktopIconNormalizer.CANONICAL_SIZE);
+                            if (picture != null) {
+                                source = new PictureDrawable(picture);
+                            }
+                        }
+                    } finally {
+                        if (inputStream != null) {
+                            try {
+                                inputStream.close();
+                            } catch (IOException ignored) {
+                            }
+                        }
+                    }
+                } else {
+                    BitmapFactory.Options bounds = new BitmapFactory.Options();
+                    bounds.inJustDecodeBounds = true;
+                    BitmapFactory.decodeFile(iconPath, bounds);
+                    int sampleSize = 1;
+                    int maxDimension = Math.max(bounds.outWidth, bounds.outHeight);
+                    while (maxDimension / sampleSize > DesktopIconNormalizer.CANONICAL_SIZE * 2) {
+                        sampleSize *= 2;
+                    }
+                    BitmapFactory.Options options = new BitmapFactory.Options();
+                    options.inSampleSize = sampleSize;
+                    options.inScaled = false;
+                    options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                    Bitmap bitmap = BitmapFactory.decodeFile(iconPath, options);
+                    if (bitmap != null) {
+                        BitmapDrawable drawable = new BitmapDrawable(
+                                context.getResources(), bitmap);
+                        drawable.setFilterBitmap(true);
+                        source = drawable;
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "load Linux icon failed: " + iconPath, t);
+        }
+        if (source == null) {
+            return null;
+        }
+        return DesktopIconNormalizer.normalize(
+                context, source, cacheKey, true, badgeResId);
+    }
 
     /**
      * draw android desktop png
