@@ -127,6 +127,7 @@ import java.util.HashMap;
 import java.util.Locale;
 
 import com.android.launcher3.util.FileUtils;
+import com.android.launcher3.util.DesktopIconNormalizer;
 import android.graphics.BitmapFactory;
 import android.graphics.Bitmap;
 import android.media.MediaMetadataRetriever;
@@ -694,71 +695,41 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
         }else if(info.itemType == LauncherSettings.Favorites.ITEM_TYPE_ANDROID_APP){
             try {
                  String packageName = info.appWidgetProvider.toString();
-                 bitmap = FileUtils.pngToBitmap(getContext(),packageName);
-                 if(bitmap !=null){
-                    bitmap = FileUtils.getRoundedCornerBitmap(bitmap,16);
-                    iconDrawable = new FastBitmapDrawable(bitmap);
-                 }else{
-                    // Log.e(TAG,"bellaLauncher applyIconAndLabel  bitmap is null  " );
+                 Bitmap normalized = FileUtils.getDesktopAndroidIcon(
+                         getContext(), packageName, info.user);
+                 if(normalized != null){
+                    iconDrawable = new FastBitmapDrawable(normalized);
                  }
             } catch (Exception e) {
                 Log.e(TAG,"bellaLauncher applyIconAndLabel e: "+e.toString() );
                 e.printStackTrace();
             }
         }else if(info.itemType == LauncherSettings.Favorites.ITEM_TYPE_LINUX_APP){
-            bitmap = BitmapFactory.decodeResource(getContext().getResources(), R.mipmap.bg_linux);
             String appTitle = info.title.toString();
             Map<String,Object> map = Launcher.getDesktopMap(appTitle);
             Log.i(TAG,"bellaLauncher linux applyIconAndLabel2  map: "+map);
-            String name = "";
+            Bitmap normalized = null;
             if(map !=null && !map.isEmpty()){
                try{
-                name = map.get("Name").toString().replaceAll(" ", "_");
-                // Log.i(TAG,"bellaLauncher linux applyIconAndLabel3  name: "+name);
-                String exec = map.get("Path").toString().replaceAll(" %F", "").replaceAll(" %u", "").replaceAll(" %U", "").replaceAll(" ", "");
-                int lastIndex = exec.lastIndexOf('/');
-                String key = name ;
-                if(FileUtils.containsChinese(name)){
-                    if(lastIndex > 0){
-                        key = exec.substring(lastIndex+1);
-                     }
-                }
+                String name = map.get("Name").toString().replaceAll(" ", "_");
                 String IconPath = map.get("IconPath").toString();
-                //String IconPath = FileUtils.getSystemProperty(key ,"-1");
-
-                // Log.i("bella","FastBitmapDrawable_name : "+name  + " , IconPath "+IconPath + ",key "+key  );
-        
-                if("-1".equals(IconPath) ){
-
-                }else{
+                if(!"-1".equals(IconPath)){
                     String icon = "/volumes"+"/"+FileUtils.getLinuxUUID() + IconPath;
-                    File f = new File(icon);
-                    // Log.i("bella","FastBitmapDrawable exists : "+f.exists() + ",icon "+icon);
-                    if(IconPath.contains(".svg") ){
-                        bitmap = FileUtils.svgToBitmap(FileUtils.loadSvgFromAssets(getContext(),icon));
-                    }else{
-                        bitmap = BitmapFactory.decodeFile(icon); 
-                    }    
+                    int badgeResId = ("Photoshop".equals(name) || name.contains("CAD"))
+                            ? R.mipmap.flag_windows : R.mipmap.flag_linux;
+                    normalized = FileUtils.getDesktopLinuxIcon(getContext(), icon, badgeResId);
                 }
-                bitmap = FileUtils.getRoundedCornerBitmap(bitmap,16);
                }catch(Exception e){
                   e.printStackTrace();
                }
             }
-            Bitmap b2 = FileUtils.vectorToBitmap(getContext(), R.mipmap.flag_linux);
-            if("Photoshop".equals(name) || name.contains("CAD")){
-                b2 = FileUtils.vectorToBitmap(getContext(), R.mipmap.flag_windows);
+            if(normalized == null){
+                Drawable fallback = getContext().getDrawable(R.mipmap.bg_linux);
+                normalized = DesktopIconNormalizer.normalize(
+                        getContext(), fallback, "desktop:linux:fallback", true);
             }
-            b2  = FileUtils.scaleBitmap(b2,36,36);
-            if(bitmap != null ){
-                bitmap  = FileUtils.scaleBitmap(bitmap,64,64);
-                Bitmap b = FileUtils.overlayBitmaps(bitmap,b2,32,36);
-                iconDrawable = new FastBitmapDrawable(b);
-            }else{
-                bitmap  = FileUtils.vectorToBitmap(getContext(), R.mipmap.bg_linux);
-                // BitmapInfo bi = new BitmapInfo(bitmap,0);
-                // iconDrawable = newIcon(getContext(), bi);
-                iconDrawable = new FastBitmapDrawable(bitmap);
+            if(normalized != null){
+                iconDrawable = new FastBitmapDrawable(normalized);
             }
         }
 

@@ -146,6 +146,7 @@ import android.util.FloatProperty;
 import android.util.Log;
 import android.util.Pair;
 import android.util.SparseArray;
+import android.view.Display;
 import android.view.KeyEvent;
 import android.view.KeyboardShortcutGroup;
 import android.view.LayoutInflater;
@@ -838,8 +839,11 @@ public class Launcher extends StatefulActivity<LauncherState>
      * Returns {@code true} if a new DeviceProfile is initialized, and {@code false} otherwise.
      */
     protected boolean initDeviceProfile(InvariantDeviceProfile idp) {
-        // Load configuration-specific DeviceProfile
-        DeviceProfile deviceProfile = idp.getDeviceProfile(this);
+        // Load configuration-specific DeviceProfile. Secondary displays must not reuse the
+        // default display's pixel-sized workspace profile.
+        DeviceProfile deviceProfile = getDisplayId() == Display.DEFAULT_DISPLAY
+                ? idp.getDeviceProfile(this)
+                : idp.createDeviceProfileForSecondaryDisplay(this);
         if (mDeviceProfile == deviceProfile) {
             return false;
         }

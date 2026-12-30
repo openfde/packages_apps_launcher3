@@ -945,7 +945,8 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
     @Override
     protected boolean initDeviceProfile(InvariantDeviceProfile idp) {
         final boolean ret = super.initDeviceProfile(idp);
-        if (ret) {
+        // PiP's icon size is global; do not let a secondary display override it.
+        if (ret && getDisplayId() == DEFAULT_DISPLAY) {
             SystemUiProxy.INSTANCE.get(this).setLauncherAppIconSize(
                     mDeviceProfile.getWorkspaceProfile().getIconSizePx());
         }
@@ -1636,8 +1637,10 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
         super.dispatchDeviceProfileChanged();
         Trace.instantForTrack(TRACE_TAG_APP, "QuickstepLauncher#DeviceProfileChanged",
                 getDeviceProfile().toSmallString());
-        SystemUiProxy.INSTANCE.get(this).setLauncherAppIconSize(
-                mDeviceProfile.getWorkspaceProfile().getIconSizePx());
+        if (getDisplayId() == DEFAULT_DISPLAY) {
+            SystemUiProxy.INSTANCE.get(this).setLauncherAppIconSize(
+                    mDeviceProfile.getWorkspaceProfile().getIconSizePx());
+        }
     }
 
     @Override
